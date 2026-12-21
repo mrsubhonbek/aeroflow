@@ -1,0 +1,14 @@
+**
+!package*.json
+!tsconfig*.json
+!apps/
+!apps/*/
+!apps/*/package.json
+!apps/*/tsconfig.json
+!apps/*/src/**
+!apps/web/public/**
+!apps/web/index.html
+!packages/
+!packages/shared/
+!packages/shared/package.json
+!packages/shared/src/**

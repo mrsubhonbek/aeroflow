@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" fill="#09152b">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#081d3e"/>
+      <stop offset=".4" stop-color="#245897"/>
+      <stop offset=".62" stop-color="#827ca4"/>
+      <stop offset=".78" stop-color="#ffc493"/>
+      <stop offset="1" stop-color="#34496c"/>
+    </linearGradient>
+    <radialGradient id="dusk" cx=".68" cy=".76" r=".42" gradientTransform="translate(0 -.38) scale(1 1.5)">
+      <stop stop-color="#ffe2a9"/>
+      <stop offset=".24" stop-color="#ff9881" stop-opacity=".76"/>
+      <stop offset="1" stop-color="#6b569e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="jet" x2="0" y2="1">
+      <stop stop-color="#bcdbff"/>
+      <stop offset=".23" stop-color="#88a8da"/>
+      <stop offset=".65" stop-color="#284878"/>
+      <stop offset=".85" stop-color="#101e42"/>
+      <stop offset="1" stop-color="#ffc49e"/>
+    </linearGradient>
+    <linearGradient id="tarmac" x2="0" y2="1">
+      <stop stop-color="#43466a"/>
+      <stop offset=".3" stop-color="#1b2b4a"/>
+      <stop offset="1" stop-color="#08152b"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="1" y2=".2">
+      <stop stop-color="#ffcca3"/>
+      <stop offset=".3" stop-color="#935b72"/>
+      <stop offset=".55" stop-color="#315384"/>
+      <stop offset="1" stop-color="#162843"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="white"/>
+      <stop offset=".16" stop-color="#bffbff"/>
+      <stop offset=".34" stop-color="#6ec7ff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#459aff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="windows" width="12" height="10" patternUnits="userSpaceOnUse">
+      <path d="M1 1h8v6H1z" fill="#6486ae"/><path d="M1 1h3v6H1z" fill="#f3bd99"/>
+    </pattern>
+    <pattern id="lights" width="57" height="5" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#fff"/><circle cx="21" cy="2" r="1.5" fill="#ffb57d"/>
+      <circle cx="28" cy="2" r=".9" fill="#ffae69"/><circle cx="45" cy="2" r="1" fill="#62ddff"/>
+    </pattern>
+    <g id="mast">
+      <path d="M0 0h2v52H0zM-6 0H8v3H-6z"/>
+      <circle cx="1" r="17" fill="url(#halo)"/><path d="M-5 0H7" stroke="#fff" stroke-width="2"/>
+    </g>
+    <g id="blue">
+      <circle r="11" fill="url(#halo)"/><circle r="1.5" fill="white"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1200v300H0z"/>
+  <path fill="url(#dusk)" d="M0 0h1200v300H0z"/>
+  <g fill="#c7e5ff">
+    <circle cx="562" cy="72" r=".9"/><circle cx="650" cy="24" r=".7"/>
+    <circle cx="741" cy="40" r=".9"/><circle cx="895" cy="23" r=".7"/>
+    <circle cx="858" cy="63" r="1"/><circle cx="536" cy="33" r=".7"/>
+    <circle cx="1104" cy="25" r="1"/><circle cx="1030" cy="76" r=".7"/>
+  </g>
+  <g fill="#dec8d9" opacity=".22">
+    <path d="m466 107 171-17-80 13-65 6zm337 33 137-11-46 6zm180-50 217-39v18z"/>
+    <path d="m353 154 173-20 19 2 58-7-119 26zm616-4 231-20v17z"/>
+  </g>
+  <g fill="#ffc8ab" opacity=".45">
+    <path d="m551 184 167-12-52 7-63 2zm227 7 295-29-61 13zm295-20 127-15v5z"/>
+    <path d="m455 202 171-9-66 7zm259-42 122-9-56 7z"/>
+  </g>
+  <!-- Departing aircraft -->
+  <g transform="translate(574 143) rotate(-17)">
+    <path fill="#21365e" d="m104 6-37-44h10l63 42z"/>
+    <path fill="#7fa7d9" d="m67-38 10-1 63 43-6-2z"/>
+    <path fill="#14294e" d="M3 0 0-46h9L38 0z"/>
+    <path fill="#60d9fa" d="M5-14 3-37l16 27z"/>
+    <path fill="url(#jet)" d="M0-3h182q9 0 15 6l12 6q6 6-10 8l-29 1H58Q24 15 0 1z"/>
+    <path fill="#0b1c39" d="m182 1 11 1 6 3h-14z"/>
+    <path d="M45 3h130" stroke="#172c53" stroke-width="2" stroke-dasharray="2 3"/>
+    <path d="M39 0v9m135-9v9" stroke="#344b72" stroke-width="3"/>
+    <path fill="#13244a" d="m13 2-31 6h13l44-3zm113 8L47 33l-19-4 8 6 25 2 97-23z"/>
+    <path fill="#638ab7" d="m119 10-72 23-19-4 11 5h19l84-23z"/>
+    <path fill="url(#jet)" d="M103 20h28v12h-14q-15-1-14-12"/>
+    <ellipse cx="131" cy="26" rx="3.5" ry="6" stroke="#7995b9"/>
+    <path fill="#122245" d="M152 18h14v6h-9z"/>
+    <circle cx="32" cy="30" r="2" fill="#ff846f"/>
+    <use href="#blue" x="170" y="16"/>
+  </g>
+  <path fill="#635773" d="m0 173 478 25 77-11 38 14 29-3 53 17 76-5 22 5 54-5 76 8 62-13 30 4 87-22 28 7 90-20v72H0z"/>
+  <path fill="#323857" d="m0 195 452 28 80-9 12-10 78 15 79 4 40-9 24 6 92-3 90 9 44-7 32-1 78-14 41 2 58-9v52H0z"/>
+  <path d="M0 241v-24h473v-7h29v11h82v-6h27v6h80v4h48v-3h42v6h71v-11h16v6h94v-11h49v-3h125v-4h64v36z"/>
+  <path fill="url(#lights)" d="M409 228h791v7H409z"/>
+  <!-- Control tower -->
+  <g transform="translate(965 0)">
+    <path d="M-10 125h23l6 111h-38z"/>
+    <path fill="#504061" d="M-10 132h7l-4 98h-11z"/>
+    <path d="m-11 134-7 95" stroke="#ffbd92" stroke-width="2"/>
+    <path d="M-19 107h38v25h-38zM-28 116h56v4l-10 14h-36l-10-14z"/>
+    <path fill="#425b82" d="M-26 116h25v3h-25zm5-8h42v3h-42z"/>
+    <path d="M-40 82h80l-9 25h-62z"/>
+    <path fill="url(#glass)" d="M-37 84h74l-6 16h-62z"/>
+    <path stroke="#0a1a34" stroke-width="2" d="m-26 83 4 19m9-19 2 18M0 84v17m12-17-2 17m15-17-4 17"/>
+    <path d="M-43 78h86v6h-86zM-27 79l7-9h40l7 9zM-35 101h70v5h-70zM-10 63h19v10h-19z"/>
+    <path stroke="#0a1a34" stroke-width="2" d="M0 28v40m-15-13v20m29-27v25M-6 40H5"/>
+    <path d="M-33 104h33m-42-25h42" stroke="#d6b3bd"/>
+    <circle cy="28" r="2.3" fill="#ff806f"/>
+    <circle cy="28" r="7" fill="#ff5348" opacity=".18"/>
+    <use href="#blue" x="-40" y="81"/>
+  </g>
+  <path d="M980 239v-24l48-15h172v39z"/>
+  <path fill="url(#windows)" d="M1009 211h191v17h-191z"/>
+  <path d="m979 215 41-15q34-4 80-2l100-19v15z"/>
+  <path stroke="#9bb6dd" d="m976 214 44-14q34-4 80-2l100-19"/>
+  <use href="#mast" x="1120" y="170"/><use href="#mast" x="1053" y="182"/>
+  <use href="#mast" x="880" y="192"/><use href="#mast" x="609" y="198"/>
+  <path d="M0 239h1200v61H0z" fill="url(#tarmac)"/>
+  <path fill="#09152b" d="M0 246h1200v3H0zm0 18 781-20L0 294zm1200 32-340-52 340 30z"/>
+  <path fill="#8e8ca4" d="m823 248-94 12h-14zm-151 19h-21l-254 33h73zm180-20 348 33v4z"/>
+  <path fill="url(#lights)" d="M398 236h802v4H398z"/>
+  <path d="m451 300 379-54m-97 54 107-54m351 54-344-54" stroke="#ffd19b" stroke-width="1.8" stroke-dasharray="3 13"/>
+  <use href="#blue" x="1127" y="267"/><use href="#blue" x="1052" y="262"/>
+  <use href="#blue" x="981" y="256"/><use href="#blue" x="920" y="251"/>
+  <use href="#blue" x="611" y="263"/><use href="#blue" x="683" y="257"/>
+  <use href="#blue" x="747" y="252"/><use href="#blue" x="522" y="269"/>
+</svg>
