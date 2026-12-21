@@ -172,7 +172,7 @@ function MapCanvas({ feed, selected, select, focus }: MapProps) {
   );
 }
 
-function Surface({ feed }: { feed: Feed }) {
+export function Surface({ feed }: { feed: Feed }) {
   const [choice, setChoice] = useState('');
   const [focus, setFocus] = useState<Point>();
   const { frame, airport } = feed;

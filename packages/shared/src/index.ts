@@ -10,3 +10,4 @@ export interface HealthReport {
 
 export type * from './simulation';
 export type * from './schedule';
+export type * from './history';

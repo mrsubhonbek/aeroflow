@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowRight, CalendarDays, ChartGantt, Database, Globe2, Layers3, LayoutGrid, Map,
+  Activity, ArrowRight, CalendarDays, ChartColumn, ChartGantt, Database, Globe2, History, Layers3, LayoutGrid, Map,
   RadioTower, RefreshCw, Server, Timer,
 } from 'lucide-react';
 import type { ServiceCheck } from '@aeroflow/shared';
@@ -11,6 +11,8 @@ import './styles.css';
 import { Planning } from './schedule/Planning';
 
 const LiveMap = lazy(() => import('./map/LiveMap'));
+const Analytics = lazy(() => import('./history/Analytics'));
+const Replay = lazy(() => import('./history/Replay'));
 
 const services = [
   { id: 'api', name: 'Operations API', icon: Server, check: 'GET /api/health', detail: 'Browser round trip, including dependency checks.' },
@@ -49,7 +51,8 @@ function Badge({ check }: { check?: ServiceCheck }) {
 function App() {
   const [hash, setHash] = useState(location.hash);
   const details = hash === '#status';
-  const map = hash === '#map';
+  const screen = hash === '#map' ? <LiveMap /> : hash === '#analytics' ? <Analytics />
+    : hash === '#replay' ? <Replay /> : null;
   const planning = hash === '#schedule' || hash === '#timeline';
   const [result, setResult] = useState<Snapshot>();
   const [checked, setChecked] = useState('');
@@ -82,17 +85,19 @@ function App() {
         <div className="wrap bar">
           <a className="brand" href="#overview"><img src="/mark.svg" alt="" />AeroFlow</a>
           <nav aria-label="Main">
-            <a href="#overview" aria-current={!details && !map && !planning ? 'page' : undefined}><LayoutGrid />Overview</a>
-            <a href="#map" aria-current={map ? 'page' : undefined}><Map />Live Map</a>
+            <a href="#overview" aria-current={!details && !screen && !planning ? 'page' : undefined}><LayoutGrid />Overview</a>
+            <a href="#map" aria-current={hash === '#map' ? 'page' : undefined}><Map />Live Map</a>
             <a href="#schedule" aria-current={hash === '#schedule' ? 'page' : undefined}><CalendarDays />Schedule</a>
             <a href="#timeline" aria-current={hash === '#timeline' ? 'page' : undefined}><ChartGantt />Timeline</a>
+            <a href="#analytics" aria-current={hash === '#analytics' ? 'page' : undefined}><ChartColumn />Analytics</a>
+            <a href="#replay" aria-current={hash === '#replay' ? 'page' : undefined}><History />Replay</a>
             <a href="#status" aria-current={details ? 'page' : undefined}><Activity />System status</a>
           </nav>
           <div className="workspace"><RadioTower />Demo workspace</div>
         </div>
       </header>
-      {planning ? <Planning timeline={hash === '#timeline'} /> : map ? (
-        <Suspense fallback={<main className="wrap">Loading map…</main>}><LiveMap /></Suspense>
+      {planning ? <Planning timeline={hash === '#timeline'} /> : screen ? (
+        <Suspense fallback={<main className="wrap">Loading…</main>}>{screen}</Suspense>
       ) : <main className="wrap">
         <div className="row title">
           <h1>{details ? 'System status' : 'Operations overview'}</h1>

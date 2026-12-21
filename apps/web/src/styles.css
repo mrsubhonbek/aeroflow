@@ -33,10 +33,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .wrap { width: min(1184px, 90%); margin-inline: auto; }
 .row { justify-content: space-between; }
 header { border-bottom: 1px solid var(--line); background: #0c131f; }
-.bar { min-height: 76px; gap: clamp(32px, 6vw, 96px); }
+.bar { min-height: 76px; gap: 32px; }
 .brand { font-size: 23px; font-weight: 700; letter-spacing: -.045em; gap: 7px; }
 .brand img { width: 38px; }
-nav { align-self: stretch; gap: 28px; }
+nav { align-self: stretch; gap: 20px; }
 nav a { height: 100%; color: var(--muted); font-weight: 530; position: relative; }
 nav svg, .workspace svg { width: 17px; }
 nav a[aria-current] { color: var(--accent); }
@@ -149,9 +149,9 @@ button:disabled { opacity: .7; cursor: progress; }
   .clock { background-position: 70% center; }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1250px) {
   .bar { flex-wrap: wrap; gap: 0; padding-top: 12px; }
-  nav { order: 1; width: 100%; height: 50px; }
+  nav { order: 1; width: 100%; height: 50px; justify-content: space-between; gap: 0; }
 }
 
 @media (max-width: 920px) {
@@ -161,9 +161,18 @@ button:disabled { opacity: .7; cursor: progress; }
   .clock { height: 212px; background-position: 54% center; }
 }
 
-@media (max-width: 680px) {
-  nav { gap: 0; justify-content: space-between; height: 62px; }
+@media (max-width: 780px) {
+  nav { height: 62px; }
   nav a { flex-direction: column; justify-content: center; gap: 0; font-size: clamp(9px, 2.85vw, 13px); }
+}
+@media (max-width: 500px) {
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); height: 84px; }
+  nav a { font-size: 11px; }
+  nav a:last-child { white-space: nowrap; }
+  nav a[aria-current]::after { left: 12%; right: 12%; }
+}
+
+@media (max-width: 680px) {
   .wrap { width: 92%; }
   .brand { font-size: 20px; }
   .workspace { font-size: 12px; gap: 5px; }

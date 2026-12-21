@@ -8,8 +8,12 @@ import { Database } from './database';
 import { SimulationService } from './simulation/simulation.service';
 import { ScheduleController } from './simulation/schedule.controller';
 import { ScheduleSync } from './simulation/schedule-sync.service';
+import { HistoryController } from './simulation/history.controller';
 
-@Module({ controllers: [HealthController, ScheduleController], providers: [Database, ScheduleSync, SimulationService] })
+@Module({
+  controllers: [HealthController, ScheduleController, HistoryController],
+  providers: [Database, ScheduleSync, SimulationService],
+})
 class AppModule {}
 
 async function bootstrap() {

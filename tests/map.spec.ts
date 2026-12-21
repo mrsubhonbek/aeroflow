@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Move, Schedule, ScheduleSnapshot, SimulationEvent } from '@aeroflow/shared';
+import type { Analytics, Move, Recording, Schedule, ScheduleSnapshot, SimulationEvent, SimulationFrame } from '@aeroflow/shared';
 
 async function openMap(page: Page) {
   const events: SimulationEvent[] = [];
@@ -289,5 +289,98 @@ test('a dispatcher recovers missed changes on reconnect without losing the virtu
     await page.getByRole('button', { name: 'Stands' }).click();
     await page.getByLabel('Assigned to').selectOption('A01');
     await expect(page.getByRole('button', { name: /BA284 .* on A01/ }).first()).toBeVisible();
+  }
+});
+
+test('recorded dispatches, utilization and playback stay independent of the live map', async ({
+  page, browser, baseURL, request,
+}) => {
+  const { events, parked, airport } = await openMap(page);
+  const flight = airport.flights.find(f => f.id === parked[0].flightId)!;
+  const readPlan = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+  const initial = await readPlan();
+  await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version);
+  const origin = initial.rows.find(r => r.flightId === flight.id)!.assignment.stand;
+  const index = airport.stands.findIndex(s => s.id === origin);
+  const target = airport.stands[(index + 4) % airport.stands.length];
+  const move = (stand: string, version: number) => request.patch('/api/schedule', {
+    data: { flightId: flight.id, kind: 'stand', target: stand, version },
+  });
+  const context = await browser.newContext({ baseURL });
+  const replay = await context.newPage();
+  const writes: string[] = [];
+  replay.on('websocket', socket => writes.push(socket.url()));
+  replay.on('request', r => { if (r.method() !== 'GET') writes.push(r.url()); });
+  try {
+    expect((await move(airport.stands[(index + 1) % airport.stands.length].id, initial.version)).status()).toBe(409);
+    expect((await move(target.id, initial.version)).status()).toBe(200);
+    expect((await move(origin, initial.version)).status()).toBe(409);
+    await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version + 1);
+    const changed = events.find(e => e.plan?.version === initial.version + 1)!;
+    const before = changed.sequence - 1;
+    const frames: SimulationFrame[] = await (await request.get(`/api/replay/frames?from=${before}`)).json();
+    expect(frames[0].plan?.assignments[flight.id].stand).toBe(origin);
+    expect({ ...frames[1], type: 'tick' }).toEqual(changed);
+
+    const recordingResponse = replay.waitForResponse('**/api/replay');
+    await replay.goto('/#replay');
+    const recording: Recording = await (await recordingResponse).json();
+    expect(recording.actions.slice(-3)).toMatchObject([
+      { version: initial.version, rejection: 'overlap' },
+      { afterSequence: before, version: initial.version + 1, rejection: null, move: { target: target.id } },
+      { version: initial.version + 1, rejection: 'stale' },
+    ]);
+    await expect(replay.getByRole('button', { name: 'Fit airport' })).toBeVisible();
+    const time = replay.getByLabel('Jump to model time (UTC)');
+    // A time between ticks selects the last committed frame, never the next one.
+    await time.fill(new Date(Date.parse(changed.modelTime) - 1000).toISOString().slice(0, 19));
+    await replay.getByRole('button', { name: 'Go' }).click();
+    const log = replay.getByRole('region', { name: 'Dispatch log' });
+    await expect(log).toContainText(`After frame ${before} ·`);
+    await expect(log).toContainText(`Accepted · v${initial.version + 1}`);
+    await replay.getByRole('button', { name: new RegExp(`${flight.inbound}|${flight.outbound}`) }).click();
+    const details = replay.getByRole('region', { name: 'Flight details' });
+    await expect(details.getByText(origin, { exact: true })).toBeVisible();
+    await replay.getByRole('button', { name: 'Next frame' }).click();
+    await expect(details.getByText(target.id, { exact: true })).toBeVisible();
+    await expect(details).toContainText(`${target.position.x}, ${target.position.y}`);
+    await expect(log).toContainText(`Frame plan v${initial.version + 1}`);
+
+    const liveIndex = events.length;
+    const slider = replay.getByRole('slider');
+    await slider.press('Home');
+    await expect(log).toContainText('After frame 0 ·');
+    await replay.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(1);
+    await replay.getByRole('button', { name: 'Pause' }).click();
+    await expect.poll(() => events.length).toBeGreaterThan(liveIndex + 1);
+    expect(events.slice(liveIndex).every((e, i) => e.sequence === events[liveIndex - 1].sequence + i + 1)).toBe(true);
+    await slider.press('End');
+    await expect(log).toContainText(`After frame ${recording.lastSequence} ·`);
+    expect(events.at(-1)!.sequence).toBeGreaterThan(recording.lastSequence);
+    expect((await readPlan()).version).toBe(initial.version + 1);
+
+    const reportResponse = replay.waitForResponse('**/api/analytics');
+    await replay.getByRole('link', { name: 'Analytics' }).click();
+    const report: Analytics = await (await reportResponse).json();
+    const actions = recording.actions.filter(a =>
+      Date.parse(airport.startTime) + a.afterSequence * airport.stepSeconds * 1000 >= Date.parse(report.startTime));
+    expect(report.accepted).toBe(actions.filter(a => !a.rejection).length);
+    expect(report.rejected.overlap).toBe(actions.filter(a => a.rejection === 'overlap').length);
+    expect(report.rejected.stale).toBe(actions.filter(a => a.rejection === 'stale').length);
+    const decisions = replay.getByRole('region', { name: 'Dispatch decisions' });
+    await expect(decisions).toContainText(`Accepted ${report.accepted}`);
+    await expect(decisions).toContainText(`Resource overlap ${report.rejected.overlap}`);
+    await expect(decisions).toContainText(`Stale version ${report.rejected.stale}`);
+    for (const name of ['Stands', 'Fuel trucks', 'Tugs']) {
+      await expect(replay.getByRole('region', { name }).locator('.usage')).toHaveCount(8);
+    }
+    expect(writes).toEqual([]);
+  } finally {
+    await context.close();
+    const current = await readPlan();
+    if (current.rows.find(r => r.flightId === flight.id)!.assignment.stand !== origin) {
+      expect((await move(origin, current.version)).status()).toBe(200);
+    }
   }
 });
