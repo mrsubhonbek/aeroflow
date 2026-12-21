@@ -1,6 +1,6 @@
 import type { Airport, Plan, SimulationEvent } from '@aeroflow/shared';
 import type { Pool, PoolClient } from 'pg';
-import { initialPlan } from './allocations';
+import { initialPlan, scheduleFor } from './allocations';
 import { demo } from './demo';
 import { nextFrame } from './engine';
 
@@ -25,6 +25,17 @@ export async function latestPlan(db: PoolClient, airport: Airport): Promise<Plan
     'SELECT plan FROM schedule_changes ORDER BY version DESC LIMIT 1',
   );
   return rows[0]?.plan ?? initialPlan(airport);
+}
+
+export async function loadSchedule(client: PoolClient) {
+  const { rows } = await client.query<{ airport: Airport; frame: SimulationEvent }>(`
+    SELECT event->'airport' AS airport,
+      (SELECT event FROM simulation_events ORDER BY sequence DESC LIMIT 1) AS frame
+    FROM simulation_events WHERE sequence = 0
+  `);
+  const { airport, frame } = rows[0];
+  const plan = await latestPlan(client, airport);
+  return { airport, frame, plan, schedule: scheduleFor(airport, frame, plan) };
 }
 
 export async function restore(db: Pool) {

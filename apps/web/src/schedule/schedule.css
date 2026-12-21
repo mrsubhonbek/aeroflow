@@ -2,6 +2,8 @@
 .planning-heading { margin-bottom: 22px; }
 .planning p, .gantt-foot { color: var(--muted); font-size: 13px; }
 .planning-heading p { margin-top: 6px; }
+.sync-state { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-weight: 550; }
+.sync-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .planning-heading a {
   border: 1px solid #335c73;
   background: #122938;

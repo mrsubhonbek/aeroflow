@@ -97,31 +97,34 @@ function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array })
 
 export function FlightTable({ schedule, open }: Props) {
   const [query, setQuery] = useState(initial);
-  const [result, setResult] = useState<Result>();
+  const [result, setResult] = useState<Result & { queryKey: string }>();
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
   const worker = useRef<Worker | null>(null);
   const latest = useRef(0);
+  const indexed = useRef<Schedule | null>(null);
 
   useEffect(() => {
     const instance = new Worker(new URL('./schedule.worker.ts', import.meta.url), { type: 'module' });
     worker.current = instance;
-    latest.current = 0;
-    setFailed(false);
+    indexed.current = null;
     instance.onerror = () => setFailed(true);
-    instance.onmessage = ({ data }: MessageEvent<Result>) => {
-      if (data.id !== latest.current) return;
-      setResult(data);
-      setPending(false);
-    };
     return () => instance.terminate();
-  }, [schedule]);
+  }, []);
 
   useEffect(() => {
     const id = ++latest.current;
     setPending(true);
-    const request: Request = { id, query, schedule: id === 1 ? schedule : undefined };
-    worker.current!.postMessage(request);
+    const request: Request = { id, query, schedule: indexed.current === schedule ? undefined : schedule };
+    indexed.current = schedule;
+    const instance = worker.current!;
+    instance.onmessage = ({ data }: MessageEvent<Result>) => {
+      if (data.id !== id) return;
+      // Only a new user query should reset the viewport, not a remote edit.
+      setResult({ ...data, queryKey: JSON.stringify(query) });
+      setPending(false);
+    };
+    instance.postMessage(request);
   }, [query, schedule]);
 
   const Direction = query.descending ? ArrowDown : ArrowUp;
@@ -153,7 +156,7 @@ export function FlightTable({ schedule, open }: Props) {
         <div aria-busy={pending}>
           {!result ? <p className="flight-empty">Preparing rotations…</p> :
             result.order.length
-              ? <WindowedRows key={result.id} schedule={schedule} open={open} order={result.order} />
+              ? <WindowedRows key={result.queryKey} schedule={schedule} open={open} order={result.order} />
               : <p className="flight-empty">No matching rotations. Change your search or rotation type.</p>}
         </div>}
     </section>

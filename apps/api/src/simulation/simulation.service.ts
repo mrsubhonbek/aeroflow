@@ -1,23 +1,30 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
+import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Database } from '../database';
 import { nextFrame } from './engine';
 import { append, latestPlan, restore } from './history';
+import { ScheduleSync } from './schedule-sync.service';
 
 @Injectable()
 export class SimulationService implements OnApplicationBootstrap, OnModuleDestroy {
   private server?: WebSocketServer;
   private timer?: NodeJS.Timeout;
 
-  constructor(private readonly db: Database, private readonly adapter: HttpAdapterHost) {}
+  constructor(
+    private readonly db: Database, private readonly adapter: HttpAdapterHost, private readonly sync: ScheduleSync,
+  ) {}
 
   async onApplicationBootstrap() {
     const state = await restore(this.db);
-    const server = new WebSocketServer({
-      server: this.adapter.httpAdapter.getHttpServer(),
-      path: '/ws/simulation',
-      maxPayload: 1024,
+    const server = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+    const http: Server = this.adapter.httpAdapter.getHttpServer();
+    http.on('upgrade', (request, socket, head) => {
+      const path = request.url?.split('?')[0];
+      const target = path === '/ws/simulation' ? server : path === '/ws/schedule' ? this.sync.server : undefined;
+      if (!target) return socket.destroy();
+      target.handleUpgrade(request, socket, head, ws => target.emit('connection', ws, request));
     });
     this.server = server;
     server.on('connection', socket => {

@@ -40,7 +40,18 @@ export interface Schedule {
   rows: ScheduleRow[];
 }
 
+export interface Conflict {
+  code: 'stale' | 'overlap';
+  message: string;
+  blockingFlightId?: string;
+}
+
+export interface ScheduleSnapshot extends Schedule {
+  // Only the latest rejection of the current plan; an accepted move supersedes it.
+  rejection?: { id: string; move: Move; conflict: Conflict };
+}
+
 export interface MoveResult {
-  schedule: Schedule;
-  conflict?: { code: 'stale' | 'overlap'; message: string; blockingFlightId?: string };
+  schedule: ScheduleSnapshot;
+  conflict?: Conflict;
 }

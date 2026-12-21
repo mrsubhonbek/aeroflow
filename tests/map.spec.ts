@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Move, Schedule, SimulationEvent } from '@aeroflow/shared';
+import type { Move, Schedule, ScheduleSnapshot, SimulationEvent } from '@aeroflow/shared';
 
 async function openMap(page: Page) {
   const events: SimulationEvent[] = [];
@@ -169,5 +169,125 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates th
       const response = await request.patch('/api/schedule', { data: { ...change, version: version++ } });
       expect(response.status()).toBe(200);
     }
+  }
+});
+
+// Keep writers in this file: the real simulation and plan are shared across tests.
+test('dispatchers race for one truck, see the rejection and converge after a correction', async ({
+  page, browser, baseURL, request,
+}) => {
+  const other = await browser.newContext({ baseURL });
+  const peer = await other.newPage();
+  const read = async (): Promise<ScheduleSnapshot> => (await request.get('/api/schedule')).json();
+  const initial = await read();
+  const rotations = initial.rows.slice(0, 2);
+  const truck = 'FUEL-A05';
+  try {
+    const clients = [page, peer];
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const attempts: Move[] = [];
+    await Promise.all(clients.map(async (client, i) => {
+      await client.goto('/#timeline');
+      await client.getByRole('button', { name: 'Fuel trucks' }).click();
+      // Hold both real PATCHes until each dispatcher has submitted the same version.
+      await client.route('**/api/schedule', async route => {
+        if (route.request().method() === 'PATCH') {
+          attempts.push(route.request().postDataJSON());
+          if (attempts.length === 2) release();
+          await ready;
+        }
+        await route.continue();
+      });
+      const { inbound, outbound, assignment } = rotations[i];
+      const response = client.waitForResponse(r => r.request().method() === 'PATCH');
+      await client.getByRole('button', { name: `${inbound} / ${outbound} on ${assignment.fuel}` }).first()
+        .dragTo(client.locator(`[data-lane="${truck}"]`));
+      return response;
+    })).then(results => expect(results.map(r => r.status()).sort()).toEqual([200, 409]));
+    expect(attempts.map(m => m.version)).toEqual([initial.version, initial.version]);
+    const current = await read();
+    expect(current.version).toBe(initial.version + 1);
+    expect(current.rejection?.conflict.code).toBe('stale');
+    const assigned = current.rows.slice(0, 2).filter(r => r.assignment.fuel === truck);
+    expect(assigned).toHaveLength(1);
+    const loser = rotations.find(r => r.flightId !== assigned[0].flightId)!;
+    for (const client of clients) {
+      await expect(client.getByRole('alert')).toContainText('schedule changed');
+      await expect(client.getByRole('button', { name: new RegExp(`${assigned[0].inbound} .* on ${truck}`) }).first()).toBeVisible();
+    }
+
+    await peer.getByRole('link', { name: 'Flight Schedule' }).click();
+    await peer.getByRole('searchbox').fill(loser.inbound);
+    await expect(peer.getByRole('table')).toHaveAttribute('aria-rowcount', '2');
+    const bar = page.getByRole('button', { name: `${loser.inbound} / ${loser.outbound} on ${loser.assignment.fuel}` }).first();
+    await bar.dragTo(page.locator(`[data-lane="${truck}"]`));
+    for (const client of clients) await expect(client.getByRole('alert')).toContainText(`${truck} is reserved`);
+    expect((await read()).version).toBe(current.version);
+    await bar.dragTo(page.locator('[data-lane="FUEL-A06"]'));
+    await expect(peer.getByRole('link', { name: `${loser.inbound} fuel: FUEL-A06` })).toBeVisible();
+    await expect(peer.getByRole('searchbox')).toHaveValue(loser.inbound);
+    for (const client of clients) await expect(client.getByRole('alert')).toHaveCount(0);
+    expect((await read()).version).toBe(initial.version + 2);
+  } finally {
+    await other.close();
+    for (const row of rotations) {
+      const state = await read();
+      if (state.rows.find(r => r.flightId === row.flightId)!.assignment.fuel === row.assignment.fuel) continue;
+      const response = await request.patch('/api/schedule', { data: {
+        flightId: row.flightId, kind: 'fuel', target: row.assignment.fuel, version: state.version,
+      } });
+      expect(response.status()).toBe(200);
+    }
+  }
+});
+
+test('a dispatcher recovers missed changes on reconnect without losing the virtual viewport', async ({
+  page, browser, baseURL,
+}) => {
+  const other = await browser.newContext({ baseURL });
+  const peer = await other.newPage();
+  let disconnect!: () => Promise<void>;
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
+  let offline = false;
+  await peer.routeWebSocket('**/ws/schedule', async client => {
+    if (offline) await paused;
+    const server = client.connectToServer();
+    disconnect = async () => {
+      offline = true;
+      await Promise.all([client.close(), server.close()]);
+    };
+  });
+  try {
+    await Promise.all([page.goto('/#timeline'), peer.goto('/#schedule')]);
+    const pane = peer.getByRole('rowgroup');
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+    const middle = pane.locator('[aria-rowindex="50002"]');
+    await expect(middle).toBeInViewport();
+    const worker = peer.workers()[0];
+    await disconnect();
+    await expect(peer.getByText('Reconnecting…')).toBeVisible();
+    await page.getByLabel('Assigned to').selectOption('A05');
+    await expect(page.getByRole('status')).toContainText('to A05');
+    await page.getByRole('button', { name: 'Tugs' }).click();
+    await page.getByLabel('Assigned to').selectOption('TUG-A04');
+    await expect(page.getByRole('status')).toContainText('to TUG-A04');
+    resume();
+    await expect(peer.getByText('Reconnecting…')).toHaveCount(0);
+    await expect(peer.locator('[aria-busy=false]')).toBeVisible();
+    await expect(middle).toBeInViewport();
+    expect(peer.workers()[0]).toBe(worker);
+    await pane.press('Home');
+    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
+    await expect(peer.getByRole('link', { name: 'BA284 tug: TUG-A04' })).toBeVisible();
+  } finally {
+    resume();
+    await other.close();
+    await page.getByRole('button', { name: 'Tugs' }).click();
+    await page.getByLabel('Assigned to').selectOption('TUG-A01');
+    await page.getByRole('button', { name: 'Stands' }).click();
+    await page.getByLabel('Assigned to').selectOption('A01');
+    await expect(page.getByRole('button', { name: /BA284 .* on A01/ }).first()).toBeVisible();
   }
 });

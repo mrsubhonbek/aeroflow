@@ -13,8 +13,9 @@ interface Props {
   kind: Lane;
   selected: string;
   choose: (row: ScheduleRow, kind: Lane) => void;
-  move: (row: ScheduleRow, target: string) => void;
+  move: (row: ScheduleRow, target: string, version: number) => void;
   saving: boolean;
+  connected: boolean;
   blocker?: string;
 }
 
@@ -30,8 +31,15 @@ function laneAt(event: PointerEvent) {
   return document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-lane]')?.dataset.lane;
 }
 
-export function Timeline({ schedule, selected, kind, choose, move, saving, blocker }: Props) {
-  const [drag, setDrag] = useState<{ flightId: string; pointer: number; y: number; delta: number; target?: string }>();
+export function Timeline({ schedule: latest, selected, kind, choose, move, saving, connected, blocker }: Props) {
+  const [drag, setDrag] = useState<{
+    schedule: Schedule; flightId: string; pointer: number; y: number; delta: number; target?: string;
+  }>();
+  // Keep the captured bar mounted and submit the version the dispatcher saw at pickup.
+  const schedule = drag?.schedule ?? latest;
+  useEffect(() => {
+    if (!connected) setDrag(undefined);
+  }, [connected]);
   const scroller = useRef<HTMLDivElement>(null);
   const row = schedule.rows.find(r => r.flightId === selected) ?? schedule.rows[0];
   const cycle = schedule.cycleSeconds;
@@ -58,7 +66,7 @@ export function Timeline({ schedule, selected, kind, choose, move, saving, block
               onClick={() => choose(row, lane.kind)}><lane.icon />{lane.name}</button>
           ))}
         </div>
-        <p>{saving ? 'Saving assignment…' : 'Drag a flight to another row. Times stay fixed.'}</p>
+        <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving assignment…' : 'Drag a flight to another row. Times stay fixed.'}</p>
       </div>
       <div className="gantt-scroll" ref={scroller}>
         <div className={`gantt gantt-${kind}`}>
@@ -75,7 +83,7 @@ export function Timeline({ schedule, selected, kind, choose, move, saving, block
                   const active = r.flightId === row.flightId;
                   const dragging = drag?.flightId === r.flightId && Math.abs(drag.delta) > 3;
                   return segments(r.slots[kind], cycle).map((part, index) => (
-                    <button key={`${r.flightId}-${index}`} disabled={saving}
+                    <button key={`${r.flightId}-${index}`} disabled={saving || !connected}
                       aria-label={`${r.inbound} / ${r.outbound} on ${id}`} aria-pressed={active}
                       className={`reservation hue-${i % 4} ${r.flightId === blocker ? 'blocking' : ''} ${dragging ? 'dragging' : ''}`}
                       style={{
@@ -86,7 +94,7 @@ export function Timeline({ schedule, selected, kind, choose, move, saving, block
                       onPointerDown={event => {
                         if (!event.isPrimary || event.button !== 0) return;
                         event.currentTarget.setPointerCapture(event.pointerId);
-                        setDrag({ flightId: r.flightId, pointer: event.pointerId, y: event.clientY, delta: 0 });
+                        setDrag({ schedule, flightId: r.flightId, pointer: event.pointerId, y: event.clientY, delta: 0 });
                       }}
                       onPointerMove={event => {
                         if (drag?.pointer !== event.pointerId) return;
@@ -98,7 +106,7 @@ export function Timeline({ schedule, selected, kind, choose, move, saving, block
                         setDrag(undefined);
                         if (destination) {
                           choose(r, kind);
-                          move(r, destination);
+                          move(r, destination, schedule.version);
                         }
                       }}
                       onPointerCancel={() => setDrag(undefined)}>
@@ -117,7 +125,8 @@ export function Timeline({ schedule, selected, kind, choose, move, saving, block
         <strong>{row.inbound} / {row.outbound}</strong>
         <span>{clock(slot.start)}–{clock(slot.start + slot.duration)} UTC</span>
         <label>Assigned to
-          <select value={row.assignment[kind]} disabled={saving} onChange={event => move(row, event.target.value)}>
+          <select value={row.assignment[kind]} disabled={saving || !connected}
+            onChange={event => move(row, event.target.value, schedule.version)}>
             {schedule.lanes[kind].map(id => <option key={id}>{id}</option>)}
           </select>
         </label>
