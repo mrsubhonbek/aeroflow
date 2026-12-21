@@ -1,13 +1,14 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowRight, Database, Globe2, Layers3, LayoutGrid, Map,
+  Activity, ArrowRight, CalendarDays, ChartGantt, Database, Globe2, Layers3, LayoutGrid, Map,
   RadioTower, RefreshCw, Server, Timer,
 } from 'lucide-react';
 import type { ServiceCheck } from '@aeroflow/shared';
 import { readHealth, summary, type Snapshot } from './health';
 import '@fontsource-variable/inter/wght.css';
 import './styles.css';
+import { Planning } from './schedule/Planning';
 
 const LiveMap = lazy(() => import('./map/LiveMap'));
 
@@ -49,6 +50,7 @@ function App() {
   const [hash, setHash] = useState(location.hash);
   const details = hash === '#status';
   const map = hash === '#map';
+  const planning = hash === '#schedule' || hash === '#timeline';
   const [result, setResult] = useState<Snapshot>();
   const [checked, setChecked] = useState('');
   const [checking, setChecking] = useState(false);
@@ -80,14 +82,16 @@ function App() {
         <div className="wrap bar">
           <a className="brand" href="#overview"><img src="/mark.svg" alt="" />AeroFlow</a>
           <nav aria-label="Main">
-            <a href="#overview" aria-current={!details && !map ? 'page' : undefined}><LayoutGrid />Overview</a>
+            <a href="#overview" aria-current={!details && !map && !planning ? 'page' : undefined}><LayoutGrid />Overview</a>
             <a href="#map" aria-current={map ? 'page' : undefined}><Map />Live Map</a>
+            <a href="#schedule" aria-current={hash === '#schedule' ? 'page' : undefined}><CalendarDays />Schedule</a>
+            <a href="#timeline" aria-current={hash === '#timeline' ? 'page' : undefined}><ChartGantt />Timeline</a>
             <a href="#status" aria-current={details ? 'page' : undefined}><Activity />System status</a>
           </nav>
           <div className="workspace"><RadioTower />Demo workspace</div>
         </div>
       </header>
-      {map ? (
+      {planning ? <Planning timeline={hash === '#timeline'} /> : map ? (
         <Suspense fallback={<main className="wrap">Loading map…</main>}><LiveMap /></Suspense>
       ) : <main className="wrap">
         <div className="row title">

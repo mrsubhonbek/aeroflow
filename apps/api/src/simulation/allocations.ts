@@ -1,0 +1,106 @@
+import type {
+  Airport, Move, MoveResult, Plan, Schedule, SimulationFrame, Slot,
+} from '@aeroflow/shared';
+
+// Seconds relative to landing. Both the engine and Gantt use these boundaries.
+export const starts = {
+  landing: 0, taxiIn: 120, servicing: 480, boarding: 1440,
+  pushback: 2280, taxiOut: 2400, takeoff: 2880, airborne: 3000,
+};
+export const travel = 60;
+
+export function initialPlan(airport: Airport): Plan {
+  const assignments: Plan['assignments'] = {};
+  for (const flight of airport.flights) {
+    const home = airport.resources.filter(r => r.standId === flight.standId);
+    assignments[flight.id] = {
+      stand: flight.standId, routeId: flight.routeId,
+      fuel: home.find(r => r.kind === 'fuel-truck')!.id,
+      tug: home.find(r => r.kind === 'tug')!.id,
+    };
+  }
+  return { version: 0, assignments };
+}
+
+export function scheduleFor(airport: Airport, frame: SimulationFrame, plan: Plan): Schedule {
+  const { cycleSeconds } = airport;
+  const firstArrival = Math.min(...frame.flights.map(f => Date.parse(f.arrivalTime)));
+  const axis = (delay: number) => Math.floor((firstArrival + delay * 1000) / 600000) * 600000;
+  const windows = {
+    stand: axis(starts.servicing), fuel: axis(starts.servicing - travel), tug: axis(starts.pushback - travel),
+  };
+  const rows = airport.flights.map(f => {
+    const state = frame.flights.find(s => s.flightId === f.id)!;
+    const slot = (window: number, begin: number, end: number): Slot => ({
+      start: (Date.parse(state.arrivalTime) - window) / 1000 + begin,
+      duration: end - begin,
+    });
+    return {
+      flightId: f.id, arrivalTime: state.arrivalTime, departureTime: state.departureTime,
+      aircraftId: f.aircraftId, inbound: f.inbound, outbound: f.outbound,
+      origin: f.origin, destination: f.destination, assignment: plan.assignments[f.id],
+      slots: {
+        stand: slot(windows.stand, starts.servicing, starts.taxiOut),
+        fuel: slot(windows.fuel, starts.servicing - travel, starts.boarding + travel),
+        tug: slot(windows.tug, starts.pushback - travel, starts.taxiOut + travel),
+      },
+    };
+  });
+  return {
+    version: plan.version, cycleSeconds, windows, rows,
+    lanes: {
+      stand: airport.stands.map(s => s.id),
+      fuel: airport.resources.filter(r => r.kind === 'fuel-truck').map(r => r.id),
+      tug: airport.resources.filter(r => r.kind === 'tug').map(r => r.id),
+    },
+  };
+}
+
+export function overlap(a: Slot, b: Slot, cycle: number) {
+  // Include adjacent copies: e.g. 75–85 overlaps 03–08 on an 80-minute cycle.
+  for (const shift of [-cycle, 0, cycle]) {
+    const start = Math.max(a.start, b.start + shift);
+    const end = Math.min(a.start + a.duration, b.start + shift + b.duration);
+    if (start < end) return { start, end };
+  }
+}
+
+export function validMove(input: unknown, schedule: Schedule): input is Move {
+  if (!input || typeof input !== 'object') return false;
+  const { flightId, kind, target, version } = input as Move;
+  return Number.isSafeInteger(version) && version >= 0
+    && (kind === 'stand' || kind === 'fuel' || kind === 'tug')
+    && schedule.lanes[kind].includes(target)
+    && schedule.rows.some(row => row.flightId === flightId);
+}
+
+export function conflictFor(schedule: Schedule, move: Move): MoveResult['conflict'] {
+  if (move.version !== schedule.version) {
+    return { code: 'stale', message: 'The schedule changed. Latest assignments loaded. Check the new plan and try again.' };
+  }
+  const { flightId, kind, target } = move;
+  const row = schedule.rows.find(r => r.flightId === flightId)!;
+  for (const other of schedule.rows) {
+    if (other.flightId === flightId || other.assignment[kind] !== target) continue;
+    const busy = overlap(row.slots[kind], other.slots[kind], schedule.cycleSeconds);
+    if (!busy) continue;
+    const number = kind === 'tug' ? 'outbound' : 'inbound';
+    const clock = (s: number) => new Date(schedule.windows[kind] + s * 1000).toISOString().slice(11, 16);
+    return {
+      code: 'overlap', blockingFlightId: other.flightId,
+      message: `${target} is reserved for ${other[number]}. Overlap: ${clock(busy.start)}–${clock(busy.end)} UTC. Drag ${row[number]} to another row.`,
+    };
+  }
+}
+
+export function applyMove(airport: Airport, plan: Plan, { flightId, kind, target }: Move): Plan {
+  const assignment = { ...plan.assignments[flightId], [kind]: target };
+  if (kind === 'stand') {
+    // The original geometry maps each stand to its own taxi and pushback path.
+    assignment.routeId = airport.flights.find(f => f.standId === target)!.routeId;
+  }
+  return {
+    version: plan.version + 1,
+    assignments: { ...plan.assignments, [flightId]: assignment },
+  };
+}

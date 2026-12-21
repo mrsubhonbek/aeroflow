@@ -206,7 +206,7 @@ function Surface({ feed }: { feed: Feed }) {
           <div><span>Aircraft</span><strong>{aircraft.id}</strong>{aircraft.model}</div>
           <div><span><PlaneLanding />Arrival</span><strong>{flight.inbound} · {flight.origin}</strong>{selected.arrivalTime.slice(11, 16)} UTC</div>
           <div><span><PlaneTakeoff />Departure</span><strong>{flight.outbound} · {flight.destination}</strong>{selected.departureTime.slice(11, 16)} UTC</div>
-          <div><span>Stand</span><strong>{flight.standId}</strong>{phases[selected.phase]}</div>
+          <div><span>Stand</span><strong>{frame.plan?.assignments[flight.id].stand ?? flight.standId}</strong>{phases[selected.phase]}</div>
           <div><span>Position · m</span><strong>{Math.round(position.x)}, {Math.round(position.y)}</strong>HDG {selected.heading}°</div>
         </div>
       </section>

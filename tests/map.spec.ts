@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { SimulationEvent } from '@aeroflow/shared';
+import type { Move, Schedule, SimulationEvent } from '@aeroflow/shared';
 
 async function openMap(page: Page) {
   const events: SimulationEvent[] = [];
@@ -97,4 +97,77 @@ test.describe('mobile map', () => {
     await expect(page.getByLabel('Zoom level')).toHaveText('100%');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
+});
+
+// Run after the read-only map checks in this file: changing a stand moves
+// the aircraft that those checks pick by its original screen coordinates.
+test('a conflicting drop leaves the schedule intact; a corrected drop updates the table and map', async ({ page, request }) => {
+  const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+  const initial = await load();
+  await page.goto('/#schedule');
+  const { parked, positions } = await page.evaluate(() => new Promise<{
+    parked: string; positions: Record<string, { x: number; y: number }>;
+  }>(resolve => {
+    const socket = new WebSocket('/ws/simulation');
+    socket.onmessage = ({ data }) => {
+      const event: SimulationEvent = JSON.parse(data);
+      if (event.type !== 'snapshot') return;
+      const arrivals = event.flights.filter(f => f.phase === 'servicing');
+      resolve({
+        parked: arrivals.sort((a, b) => b.arrivalTime.localeCompare(a.arrivalTime))[0].flightId,
+        positions: Object.fromEntries(event.airport.stands.map(s => [s.id, s.position])),
+      });
+      socket.close();
+    };
+  }));
+  const row = initial.rows.find(r => r.flightId === parked)!;
+  const stands = initial.lanes.stand;
+  const index = stands.indexOf(row.assignment.stand);
+  const busy = stands[(index + 1) % stands.length];
+  const free = stands[(index + 4) % stands.length];
+  const bar = page.getByRole('button', { name: `${row.inbound} / ${row.outbound} on ${stands[index]}` }).first();
+  const lane = (id: string) => page.locator(`[data-lane="${id}"]`);
+  const assignment = (kind: string, id: string) => page.getByRole('link', { name: `${row.inbound} ${kind}: ${id}` });
+  const undo: Omit<Move, 'version'>[] = [];
+  try {
+    await assignment('stand', stands[index]).click();
+    await bar.dragTo(lane(busy));
+    await expect(page.getByRole('alert')).toContainText(`${busy} is reserved`);
+    await expect(bar).toBeVisible();
+    expect((await load()).version).toBe(initial.version);
+
+    await bar.dragTo(lane(free));
+    await expect(page.getByRole('status')).toContainText(`to ${free}`);
+    undo.push({ kind: 'stand', flightId: parked, target: stands[index] });
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    const stale = await request.patch('/api/schedule', { data: { ...undo[0], version: initial.version } });
+    expect(stale.status()).toBe(409);
+    expect((await stale.json()).conflict.code).toBe('stale');
+    await page.getByRole('link', { name: 'Flight Schedule' }).click();
+    await expect(assignment('stand', free)).toBeVisible();
+    await page.reload();
+    await expect(assignment('stand', free)).toBeVisible();
+
+    await assignment('fuel', row.assignment.fuel).click();
+    const fuel = page.getByRole('button', { name: `${row.inbound} / ${row.outbound} on ${row.assignment.fuel}` }).first();
+    const truck = initial.lanes.fuel[(index + 4) % stands.length];
+    await fuel.dragTo(lane(truck));
+    await expect(page.getByRole('status')).toContainText(`to ${truck}`);
+    undo.push({ kind: 'fuel', flightId: parked, target: row.assignment.fuel });
+    await page.getByRole('link', { name: 'Flight Schedule' }).click();
+    await expect(assignment('fuel', truck)).toBeVisible();
+
+    await page.getByRole('link', { name: 'Live Map' }).click();
+    await page.getByRole('button', { name: new RegExp(`${row.inbound}|${row.outbound}`) }).click();
+    const details = page.getByRole('region', { name: 'Flight details' });
+    await expect(details).toContainText(row.aircraftId);
+    await expect(details.getByText(free, { exact: true })).toBeVisible();
+    await expect(details).toContainText(`${positions[free].x}, ${positions[free].y}`);
+  } finally {
+    let version = initial.version + undo.length;
+    for (const change of undo.reverse()) {
+      const response = await request.patch('/api/schedule', { data: { ...change, version: version++ } });
+      expect(response.status()).toBe(200);
+    }
+  }
 });

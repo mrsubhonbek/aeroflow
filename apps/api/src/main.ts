@@ -6,8 +6,9 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { HealthController } from './health.controller';
 import { Database } from './database';
 import { SimulationService } from './simulation/simulation.service';
+import { ScheduleController } from './simulation/schedule.controller';
 
-@Module({ controllers: [HealthController], providers: [Database, SimulationService] })
+@Module({ controllers: [HealthController, ScheduleController], providers: [Database, SimulationService] })
 class AppModule {}
 
 async function bootstrap() {

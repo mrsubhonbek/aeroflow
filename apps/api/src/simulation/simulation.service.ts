@@ -3,7 +3,7 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Database } from '../database';
 import { nextFrame } from './engine';
-import { append, restore } from './history';
+import { append, latestPlan, restore } from './history';
 
 @Injectable()
 export class SimulationService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -22,14 +22,19 @@ export class SimulationService implements OnApplicationBootstrap, OnModuleDestro
     this.server = server;
     server.on('connection', socket => {
       socket.on('error', () => socket.terminate());
-      socket.send(JSON.stringify({ ...state.current, type: 'snapshot', airport: state.airport }));
+      const flights = state.airport.flights.map(f => {
+        const allocation = state.current.plan?.assignments[f.id];
+        return allocation ? { ...f, standId: allocation.stand, routeId: allocation.routeId } : f;
+      });
+      socket.send(JSON.stringify({ ...state.current, type: 'snapshot', airport: { ...state.airport, flights } }));
     });
 
     // One writer, one outstanding insert. A failed write freezes model time.
     const tick = async () => {
       try {
-        state.current = await append(this.db, {
-          type: 'tick', ...nextFrame(state.airport, state.current),
+        state.current = await this.db.serialized(async client => {
+          const plan = await latestPlan(client, state.airport);
+          return append(client, { type: 'tick', ...nextFrame(state.airport, state.current, plan) });
         });
         const message = JSON.stringify(state.current);
         for (const socket of server.clients) {

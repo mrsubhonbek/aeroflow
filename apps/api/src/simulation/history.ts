@@ -1,12 +1,13 @@
-import type { SimulationEvent } from '@aeroflow/shared';
-import type { Pool } from 'pg';
+import type { Airport, Plan, SimulationEvent } from '@aeroflow/shared';
+import type { Pool, PoolClient } from 'pg';
+import { initialPlan } from './allocations';
 import { demo } from './demo';
 import { nextFrame } from './engine';
 
 // Each insert commits an entire frame, including all simultaneous transitions.
 // Retry the same sequence after a timeout: a lost acknowledgement must not
 // create another event, nor can a retry replace an already committed event.
-export async function append(db: Pool, event: SimulationEvent): Promise<SimulationEvent> {
+export async function append(db: Pool | PoolClient, event: SimulationEvent): Promise<SimulationEvent> {
   const result = await db.query(
     `INSERT INTO simulation_events (sequence, event) VALUES ($1, $2)
      ON CONFLICT (sequence) DO NOTHING`,
@@ -19,12 +20,32 @@ export async function append(db: Pool, event: SimulationEvent): Promise<Simulati
   return rows[0].event;
 }
 
+export async function latestPlan(db: PoolClient, airport: Airport): Promise<Plan> {
+  const { rows } = await db.query<{ plan: Plan }>(
+    'SELECT plan FROM schedule_changes ORDER BY version DESC LIMIT 1',
+  );
+  return rows[0]?.plan ?? initialPlan(airport);
+}
+
 export async function restore(db: Pool) {
   await db.query(`
     CREATE TABLE IF NOT EXISTS simulation_events (
       sequence integer PRIMARY KEY CHECK (sequence >= 0),
       event jsonb NOT NULL
-    )
+    );
+    CREATE TABLE IF NOT EXISTS schedule_changes (
+      version integer PRIMARY KEY,
+      after_sequence integer NOT NULL REFERENCES simulation_events(sequence),
+      move jsonb NOT NULL,
+      plan jsonb NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS schedule_conflicts (
+      id bigserial PRIMARY KEY,
+      after_sequence integer NOT NULL REFERENCES simulation_events(sequence),
+      current_version integer NOT NULL,
+      move jsonb NOT NULL,
+      conflict jsonb NOT NULL
+    );
   `);
   const initial = await append(db, { type: 'snapshot', airport: demo, ...nextFrame(demo) });
   if (initial.type !== 'snapshot') throw new Error('Missing initial simulation snapshot');

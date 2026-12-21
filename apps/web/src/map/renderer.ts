@@ -44,9 +44,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, airport: Airport
   const vehicles = airport.resources.map(() => stage.addChild(new Graphics())
     .roundRect(-5, -3, 10, 6, 1).fill(0xffbf6a).stroke({ color: 0x172437, width: 1 })
     .rect(1, -3, 1, 6).fill(0x714925));
-  const planes = airport.flights.map(flight => ({
-    flight, route: airport.routes.find(r => r.id === flight.routeId)!, ...aircraft(stage),
-  }));
+  const planes = airport.flights.map(flight => ({ flight, ...aircraft(stage) }));
 
   function placeLabels(size: number, view: View) {
     const visible = planes.filter(p => p.marker.visible);
@@ -95,9 +93,12 @@ export async function createRenderer(canvas: HTMLCanvasElement, airport: Airport
       vehicles[i].alpha = resource.status === 'idle' ? 0.6 : 1;
     });
     const size = Math.min(1.3, Math.max(0.55, view.scale * 2.75));
-    for (const { flight, route, marker, halo, icon, tag, callsign } of planes) {
+    for (const { flight, marker, halo, icon, tag, callsign } of planes) {
       const state = frame.flights.find(f => f.flightId === flight.id)!;
-      const last = previous?.flights.find(f => f.flightId === flight.id);
+      const routeId = frame.plan?.assignments[flight.id].routeId ?? flight.routeId;
+      const route = airport.routes.find(r => r.id === routeId)!;
+      const sameRoute = (previous?.plan?.assignments[flight.id].routeId ?? flight.routeId) === routeId;
+      const last = sameRoute ? previous?.flights.find(f => f.flightId === flight.id) : undefined;
       const point = positionAt(last, state, route, t);
       marker.visible = !!point;
       if (!point) continue;

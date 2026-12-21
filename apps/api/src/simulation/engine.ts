@@ -1,12 +1,8 @@
 import type {
-  Airport, FlightState, Phase, Point, Resource, ResourceState, Route, SimulationFrame,
+  Airport, FlightState, Phase, Plan, Point, Resource, ResourceState, Route, SimulationFrame,
 } from '@aeroflow/shared';
+import { initialPlan, starts, travel } from './allocations';
 
-// Seconds relative to the start of a landing, not to the server's wall clock.
-const starts = {
-  landing: 0, taxiIn: 120, servicing: 480, boarding: 1440,
-  pushback: 2280, taxiOut: 2400, takeoff: 2880, airborne: 3000,
-};
 const phases = Object.keys(starts) as Phase[];
 const iso = (ms: number) => new Date(ms).toISOString();
 const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -50,7 +46,6 @@ function vehicle(
   const start = tug ? starts.pushback : starts.servicing;
   const end = tug ? starts.taxiOut : starts.boarding;
   const { base, id: resourceId } = resource;
-  const travel = 60;
   if (elapsed < start - travel || elapsed >= end + travel) {
     return { resourceId, flightId: null, status: 'idle', position: base };
   }
@@ -69,21 +64,26 @@ function vehicle(
   return { resourceId, flightId, status: 'returning', position };
 }
 
-export function nextFrame(airport: Airport, previous?: SimulationFrame): SimulationFrame {
+export function nextFrame(
+  airport: Airport, previous?: SimulationFrame, plan: Plan = previous?.plan ?? initialPlan(airport),
+): SimulationFrame {
   const sequence = previous ? previous.sequence + 1 : 0;
   const seconds = sequence * airport.stepSeconds;
   const time = Date.parse(airport.startTime) + seconds * 1000;
   const flights: FlightState[] = [];
-  const resources: ResourceState[] = [];
-  const stands: SimulationFrame['stands'] = [];
+  const resources: ResourceState[] = airport.resources.map(r => ({
+    resourceId: r.id, flightId: null, status: 'idle', position: r.base,
+  }));
+  const stands: SimulationFrame['stands'] = airport.stands.map(s => ({ standId: s.id, occupiedBy: null }));
   const transitions: SimulationFrame['transitions'] = [];
 
   // Persisted flight order is the tie-breaker for changes on the same tick.
   for (const flight of airport.flights) {
     const elapsed = (seconds - flight.arrivalOffsetSeconds) % airport.cycleSeconds;
     const phase = phases.filter(key => elapsed >= starts[key]).at(-1)!;
-    const route = airport.routes.find(r => r.id === flight.routeId)!;
     const flightId = flight.id;
+    const assignment = plan.assignments[flightId];
+    const route = airport.routes.find(r => r.id === assignment.routeId)!;
     const arrival = time - elapsed * 1000;
     flights.push({
       flightId, phase, arrivalTime: iso(arrival),
@@ -94,12 +94,12 @@ export function nextFrame(airport: Airport, previous?: SimulationFrame): Simulat
     if (from && from !== phase) transitions.push({ flightId, from, to: phase });
 
     const occupied = elapsed >= starts.servicing && elapsed < starts.taxiOut;
-    stands.push({ standId: flight.standId, occupiedBy: occupied ? flightId : null });
-    for (const resource of airport.resources) {
-      if (resource.standId === flight.standId) {
-        resources.push(vehicle(resource, flightId, route, elapsed));
-      }
+    if (occupied) stands.find(s => s.standId === assignment.stand)!.occupiedBy = flightId;
+    for (const id of [assignment.fuel, assignment.tug]) {
+      const index = airport.resources.findIndex(r => r.id === id);
+      const state = vehicle(airport.resources[index], flightId, route, elapsed);
+      if (state.status !== 'idle') resources[index] = state;
     }
   }
-  return { sequence, modelTime: iso(time), flights, stands, resources, transitions };
+  return { sequence, modelTime: iso(time), flights, stands, resources, transitions, plan };
 }

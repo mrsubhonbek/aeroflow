@@ -1,3 +1,5 @@
+import type { Plan } from './schedule';
+
 // Local airfield coordinates in metres, east (+x) and south (+y).
 export interface Point {
   x: number;
@@ -63,6 +65,8 @@ export interface ResourceState {
 }
 
 export interface SimulationFrame {
+  // Absent on frames persisted before allocation editing was introduced.
+  plan?: Plan;
   sequence: number;
   modelTime: string;
   flights: FlightState[];
