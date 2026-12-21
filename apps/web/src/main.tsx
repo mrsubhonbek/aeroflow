@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowRight, Database, Globe2, Layers3, LayoutGrid,
+  Activity, ArrowRight, Database, Globe2, Layers3, LayoutGrid, Map,
   RadioTower, RefreshCw, Server, Timer,
 } from 'lucide-react';
 import type { ServiceCheck } from '@aeroflow/shared';
 import { readHealth, summary, type Snapshot } from './health';
 import '@fontsource-variable/inter/wght.css';
 import './styles.css';
+
+const LiveMap = lazy(() => import('./map/LiveMap'));
 
 const services = [
   { id: 'api', name: 'Operations API', icon: Server, check: 'GET /api/health', detail: 'Browser round trip, including dependency checks.' },
@@ -44,7 +46,9 @@ function Badge({ check }: { check?: ServiceCheck }) {
 }
 
 function App() {
-  const [details, setDetails] = useState(location.hash === '#status');
+  const [hash, setHash] = useState(location.hash);
+  const details = hash === '#status';
+  const map = hash === '#map';
   const [result, setResult] = useState<Snapshot>();
   const [checked, setChecked] = useState('');
   const [checking, setChecking] = useState(false);
@@ -57,7 +61,7 @@ function App() {
   }
 
   useEffect(() => {
-    const navigate = () => setDetails(location.hash === '#status');
+    const navigate = () => setHash(location.hash);
     window.addEventListener('hashchange', navigate);
     void refresh();
     return () => window.removeEventListener('hashchange', navigate);
@@ -76,13 +80,16 @@ function App() {
         <div className="wrap bar">
           <a className="brand" href="#overview"><img src="/mark.svg" alt="" />AeroFlow</a>
           <nav aria-label="Main">
-            <a href="#overview" aria-current={!details ? 'page' : undefined}><LayoutGrid />Overview</a>
+            <a href="#overview" aria-current={!details && !map ? 'page' : undefined}><LayoutGrid />Overview</a>
+            <a href="#map" aria-current={map ? 'page' : undefined}><Map />Live Map</a>
             <a href="#status" aria-current={details ? 'page' : undefined}><Activity />System status</a>
           </nav>
           <div className="workspace"><RadioTower />Demo workspace</div>
         </div>
       </header>
-      <main className="wrap">
+      {map ? (
+        <Suspense fallback={<main className="wrap">Loading map…</main>}><LiveMap /></Suspense>
+      ) : <main className="wrap">
         <div className="row title">
           <h1>{details ? 'System status' : 'Operations overview'}</h1>
           <span role="status" className={`summary ${status.tone}`}>{status.label}</span>
@@ -119,7 +126,7 @@ function App() {
             </button>
           </div>
         </section>
-      </main>
+      </main>}
     </>
   );
 }
