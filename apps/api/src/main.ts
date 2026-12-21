@@ -4,8 +4,10 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { HealthController } from './health.controller';
+import { Database } from './database';
+import { SimulationService } from './simulation/simulation.service';
 
-@Module({ controllers: [HealthController] })
+@Module({ controllers: [HealthController], providers: [Database, SimulationService] })
 class AppModule {}
 
 async function bootstrap() {

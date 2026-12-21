@@ -2,8 +2,8 @@ import {
   Controller, Get, Header, Logger, OnModuleDestroy, ServiceUnavailableException,
 } from '@nestjs/common';
 import Redis from 'ioredis';
-import { Pool } from 'pg';
 import type { HealthReport, ServiceCheck } from '@aeroflow/shared';
+import { Database } from './database';
 
 async function measure(check: () => Promise<unknown>): Promise<ServiceCheck> {
   const start = performance.now();
@@ -18,7 +18,6 @@ async function measure(check: () => Promise<unknown>): Promise<ServiceCheck> {
 
 @Controller('api/health')
 export class HealthController implements OnModuleDestroy {
-  private readonly postgres = new Pool({ connectionTimeoutMillis: 1500, query_timeout: 1500 });
   private readonly redis = new Redis({
     host: process.env.REDIS_HOST,
     connectTimeout: 1500,
@@ -26,8 +25,7 @@ export class HealthController implements OnModuleDestroy {
     enableOfflineQueue: false,
   });
 
-  constructor() {
-    this.postgres.on('error', () => Logger.warn('PostgreSQL connection lost'));
+  constructor(private readonly postgres: Database) {
     this.redis.on('error', () => Logger.warn('Redis connection failed'));
   }
 
@@ -45,8 +43,7 @@ export class HealthController implements OnModuleDestroy {
     return report;
   }
 
-  async onModuleDestroy() {
+  onModuleDestroy() {
     this.redis.disconnect();
-    await this.postgres.end();
   }
 }

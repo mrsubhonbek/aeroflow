@@ -4,5 +4,5 @@
     "module": "Node16",
     "types": ["node"]
   },
-  "include": ["playwright.config.ts", "tests"]
+  "include": ["playwright.config.ts", "tests", "apps/api/test"]
 }

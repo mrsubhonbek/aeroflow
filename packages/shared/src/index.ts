@@ -7,3 +7,5 @@ export interface HealthReport {
   postgres: ServiceCheck;
   redis: ServiceCheck;
 }
+
+export type * from './simulation';

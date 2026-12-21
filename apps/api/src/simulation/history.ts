@@ -1,0 +1,35 @@
+import type { SimulationEvent } from '@aeroflow/shared';
+import type { Pool } from 'pg';
+import { demo } from './demo';
+import { nextFrame } from './engine';
+
+// Each insert commits an entire frame, including all simultaneous transitions.
+// Retry the same sequence after a timeout: a lost acknowledgement must not
+// create another event, nor can a retry replace an already committed event.
+export async function append(db: Pool, event: SimulationEvent): Promise<SimulationEvent> {
+  const result = await db.query(
+    `INSERT INTO simulation_events (sequence, event) VALUES ($1, $2)
+     ON CONFLICT (sequence) DO NOTHING`,
+    [event.sequence, event],
+  );
+  if (result.rowCount === 1) return event;
+  const { rows } = await db.query<{ event: SimulationEvent }>(
+    'SELECT event FROM simulation_events WHERE sequence = $1', [event.sequence],
+  );
+  return rows[0].event;
+}
+
+export async function restore(db: Pool) {
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS simulation_events (
+      sequence integer PRIMARY KEY CHECK (sequence >= 0),
+      event jsonb NOT NULL
+    )
+  `);
+  const initial = await append(db, { type: 'snapshot', airport: demo, ...nextFrame(demo) });
+  if (initial.type !== 'snapshot') throw new Error('Missing initial simulation snapshot');
+  const { rows } = await db.query<{ event: SimulationEvent }>(
+    'SELECT event FROM simulation_events ORDER BY sequence DESC LIMIT 1',
+  );
+  return { airport: initial.airport, current: rows[0].event };
+}
