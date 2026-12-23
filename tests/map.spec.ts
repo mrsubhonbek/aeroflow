@@ -43,6 +43,28 @@ async function openMap(page: Page) {
   return { events, canvas, project, box, airport, parked };
 }
 
+test('an empty surface keeps map controls and recovers when aircraft return', async ({ page }) => {
+  let empty = true;
+  await page.routeWebSocket('**/ws/simulation', client => {
+    const server = client.connectToServer();
+    server.onMessage(message => {
+      if (!empty) return client.send(message);
+      const event: SimulationEvent = JSON.parse(message.toString());
+      event.flights = event.flights.map(f => ({ ...f, phase: 'airborne', position: null, heading: null }));
+      client.send(JSON.stringify(event));
+    });
+  });
+  await page.goto('/#map');
+  const details = page.getByRole('region', { name: 'Flight details' });
+  await expect(details).toContainText('On the ground 0');
+  await expect(details).toContainText('No aircraft on the ground.');
+  await expect(details.getByRole('button')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  empty = false;
+  await expect(details).toContainText('Position · m');
+  await expect(page.getByLabel('Zoom level')).toHaveText('125%');
+});
+
 test('picks aircraft at server coordinates before and after zoom and drag while the map keeps moving', async ({ page }) => {
   const { events, canvas, project, box, airport, parked } = await openMap(page);
   const details = page.getByRole('region', { name: 'Flight details' });
@@ -152,12 +174,20 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates on
   const bar = card(page, stand);
   const assignment = (kind: string, id: string) => page.getByRole('link', { name: `${row.inbound} ${kind}: ${id}` });
   try {
+    const bulk = await request.patch('/api/schedule', {
+      data: { flightId: parked, kind: 'stand', target: free, version: initial.version },
+    });
+    expect(bulk.status()).toBe(400);
+    expect((await load()).day!.bookings).toEqual(initial.day!.bookings);
     await assignment('stand', stands[index]).click();
     await expect(bar).toHaveAttribute('aria-pressed', 'true');
     await bar.dragTo(lane(page, busy));
     await expect(page.getByRole('alert')).toContainText(`${busy} is reserved`);
     await expect(bar).toBeVisible();
     await expect(page.locator('.reservation.blocking')).toHaveCount(1);
+    const blocker = initial.day!.bookings.find(b => b.resourceId === busy && b.start < stand.end && stand.start < b.end)!;
+    await expect(card(page, blocker)).toHaveClass(/blocking/);
+    await expect(page.getByRole('alert')).toContainText(new Date(blocker.start).toISOString().slice(11, 19));
     expect((await load()).version).toBe(initial.version);
 
     const write = page.waitForRequest(r => r.method() === 'PATCH');
@@ -260,6 +290,8 @@ test('dispatchers race for one truck, see the rejection and converge after a cor
     const bar = card(page, currentBooking(initial, loser, 'fuel'));
     await bar.dragTo(lane(page, truck));
     for (const client of clients) await expect(client.getByRole('alert')).toContainText(`${truck} is reserved`);
+    await expect(card(page, assigned[0])).toHaveClass(/blocking/);
+    await expect(page.locator('.reservation.blocking')).toHaveCount(1);
     expect((await read()).version).toBe(current.version);
     await bar.dragTo(lane(page, alternate));
     await expect(peer.getByRole('link', { name: `${loser.inbound} fuel: ${alternate}` })).toBeVisible();

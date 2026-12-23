@@ -25,12 +25,11 @@ function change(booking: Booking, edit: BookingEdit, source: Plan = plan) {
   })!;
 }
 
-test('only exact legacy moves or strictly typed point edits for the locked day are accepted', () => {
+test('only strictly typed point edits for the locked day are accepted', () => {
   const legacy = { flightId: 'F01', kind: 'stand', target: 'A05', version: 0 };
   const point = { bookingId: stand.id, version: 0, edit: { type: 'move', steps: 1 } };
-  expect(decideChange(demo, plan, schedule, legacy)?.updated?.assignments.F01.stand).toBe('A05');
   for (const input of [
-    null, [], {}, { ...legacy, ...point }, { ...legacy, edit: point.edit }, { ...legacy, bookingId: stand.id },
+    null, [], {}, legacy, { ...legacy, ...point }, { ...legacy, edit: point.edit }, { ...legacy, bookingId: stand.id },
     { ...point, flightId: 'F02' }, { ...point, version: -1 }, { ...point, version: '0' },
     { ...point, bookingId: `${stand.flightId}:stand:${stand.originalArrival + 86400000}` },
     { ...point, bookingId: 'unknown' }, { ...point, edit: null },
@@ -143,9 +142,14 @@ test('check the same aircraft on both sides of a visit, including across UTC mid
   expect(change(late, { type: 'move', steps: 16 }).conflict?.code).toBe('infeasible');
 });
 
-test('legacy moves cannot double-book a resource already assigned to an individual rotation', () => {
-  const changed = change(rotation.fuel, { type: 'move', steps: 0, resourceId: 'FUEL-A05' }).updated!;
-  const legacy = { flightId: 'F02', kind: 'fuel', target: 'FUEL-A05', version: 1 };
-  const result = decideChange(demo, changed, dailyScheduleFor(demo, frame, changed), legacy);
-  expect(result?.conflict).toMatchObject({ code: 'overlap', blockingBookingId: rotation.fuel.id });
+test('old recurring plans remain readable but cannot be rewritten through a bulk move', () => {
+  const legacy = initialPlan(demo);
+  legacy.assignments.F01.fuel = 'FUEL-A05';
+  const daily = dailyScheduleFor(demo, frame, legacy);
+  expect(daily.day.bookings.find(b => b.id === rotation.fuel.id)?.resourceId).toBe('FUEL-A05');
+  expect(decideChange(demo, legacy, daily, { flightId: 'F01', kind: 'fuel', target: 'FUEL-A01', version: 0 }))
+    .toBeUndefined();
+  const updated = change(rotation.fuel, { type: 'move', steps: 0, resourceId: 'FUEL-A01' }, legacy).updated!;
+  expect(updated.assignments).toEqual(legacy.assignments);
+  expect(updated.bookingOverrides?.[rotation.fuel.id].resourceId).toBe('FUEL-A01');
 });

@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, ChartGantt, CircleAlert, CircleCheck } from 'lucide-react';
 import type { Booking, BookingChange, BookingEdit, MoveResult, ScheduleSnapshot } from '@aeroflow/shared';
 import { receive, type Board } from './dispatch';
 import { Timeline } from './Timeline';
-import { FlightTable } from './FlightTable';
+import { FlightTable, type TableView } from './FlightTable';
 import { total } from './rotations';
 import './schedule.css';
 
@@ -12,6 +12,7 @@ export function Planning({ timeline }: { timeline: boolean }) {
   const [connected, setConnected] = useState(false);
   const [selected, setSelected] = useState('');
   const [saving, setSaving] = useState(false);
+  const table = useRef<TableView>({ scroll: 0 });
 
   useEffect(() => {
     let active = true;
@@ -127,7 +128,7 @@ export function Planning({ timeline }: { timeline: boolean }) {
           ? <Timeline key={day.start} schedule={schedule} modelTime={modelTime} selected={selected}
               choose={choose} submit={submit} saving={saving} connected={connected} blocker={notice?.blocker} />
           : <p className="waiting" role="alert">Daily reservations are unavailable.</p>
-        : <FlightTable schedule={schedule} open={choose} />)}
+        : <FlightTable schedule={schedule} open={choose} view={table.current} />)}
     </main>
   );
 }

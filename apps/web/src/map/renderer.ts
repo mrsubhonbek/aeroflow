@@ -1,7 +1,7 @@
 import { Container, Graphics, Rectangle, Sprite, WebGLRenderer, type Texture } from 'pixi.js';
 import type { Airport, Flight, FlightState, Point, SimulationFrame } from '@aeroflow/shared';
 import { airfield, label } from './airfield';
-import { mix, positionAt, project, type View } from './geometry';
+import { positionAt, priorSample, project, vehiclePosition, type View } from './geometry';
 
 export interface Feed {
   airport: Airport;
@@ -97,19 +97,21 @@ export async function createRenderer(canvas: HTMLCanvasElement, airport: Airport
     ground.position.set(origin.x, origin.y);
     ground.scale.set(view.scale);
     frame.resources.forEach((resource, i) => {
-      const start = previous?.resources[i]?.position ?? resource.position;
-      const p = project(view, mix(start, resource.position, t));
+      const p = project(view, vehiclePosition(previous, frame, resource, t));
       vehicles[i].position.set(p.x, p.y);
       vehicles[i].scale.set(Math.min(1.7, Math.max(0.65, view.scale * 2.6)));
       vehicles[i].alpha = resource.status === 'idle' ? 0.6 : 1;
     });
     const size = Math.min(1.3, Math.max(0.55, view.scale * 2.75));
     for (const { flight, marker, halo, icon, tag, callsign } of planes) {
-      const state = frame.flights.find(f => f.flightId === flight.id)!;
+      const state = frame.flights.find(f => f.flightId === flight.id);
+      if (!state?.position) {
+        marker.visible = false;
+        continue;
+      }
       const routeId = frame.plan?.assignments[flight.id].routeId ?? flight.routeId;
       const route = airport.routes.find(r => r.id === routeId)!;
-      const sameRoute = (previous?.plan?.assignments[flight.id].routeId ?? flight.routeId) === routeId;
-      const last = sameRoute ? previous?.flights.find(f => f.flightId === flight.id) : undefined;
+      const last = priorSample(previous, frame, flight.id);
       const point = positionAt(last, state, route, t);
       marker.visible = !!point;
       if (!point) continue;

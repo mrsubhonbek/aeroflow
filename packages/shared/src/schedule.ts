@@ -57,6 +57,9 @@ export interface Slot {
 }
 
 export interface ScheduleRow extends Pick<FlightState, 'flightId' | 'arrivalTime' | 'departureTime'> {
+  // The recurring fields above anchor the forecast and booking IDs. The
+  // operational visit includes resources even outside the visible UTC day.
+  visit?: { arrival: number; departure: number; assignment: Assignment };
   inbound: string;
   outbound: string;
   aircraftId: string;

@@ -28,6 +28,15 @@ export function rotationTiming(plan: Plan, rotation: Pick<Booking, 'flightId' | 
   return { stand, fuel, tug, fueling, towing, phases };
 }
 
+export function visitAssignment(airport: Airport, plan: Plan, { stand, fuel, tug }: ReturnType<typeof rotationTiming>) {
+  const base = plan.assignments[stand.flightId];
+  return {
+    stand: stand.resourceId, fuel: fuel.resourceId, tug: tug.resourceId,
+    routeId: stand.resourceId === base.stand ? base.routeId
+      : airport.flights.find(f => f.standId === stand.resourceId)!.routeId,
+  };
+}
+
 // During a gap retain the last landed visit (airborne), not the next one.
 // A moved stand replaces its nominal occurrence; its actual landing may
 // precede the anchor or fall in another cycle or UTC day.

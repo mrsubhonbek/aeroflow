@@ -55,7 +55,7 @@ export class ScheduleSync implements OnModuleDestroy {
     });
   }
 
-  private async refresh() {
+  async refresh() {
     if (!this.server.clients.size) return;
     try {
       // Re-read committed state rather than trusting payloads or publication order.

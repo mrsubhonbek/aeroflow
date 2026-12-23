@@ -142,12 +142,12 @@ export function Surface({ feed }: { feed: Feed }) {
   const { frame, airport } = feed;
   const surface = frame.flights.filter(f => f.position);
   const selected = surface.find(f => f.flightId === choice) ?? surface[0];
-  const flight = airport.flights.find(f => f.id === selected.flightId)!;
-  const aircraft = airport.aircraft.find(a => a.id === flight.aircraftId)!;
-  const position = selected.position!;
+  const flight = airport.flights.find(f => f.id === selected?.flightId);
+  const aircraft = airport.aircraft.find(a => a.id === flight?.aircraftId);
+  const position = selected?.position;
   return (
     <>
-      <MapCanvas key={feed.connectedAt} feed={feed} selected={flight.id} select={setChoice} focus={focus} />
+      <MapCanvas key={feed.connectedAt} feed={feed} selected={flight?.id ?? ''} select={setChoice} focus={focus} />
       <section className="flight-panel" aria-label="Flight details">
         <div className="flight-picker">
           <h2>On the ground <small>{surface.length}</small></h2>
@@ -158,7 +158,7 @@ export function Surface({ feed }: { feed: Feed }) {
                 <button key={f.id} onClick={() => {
                   setChoice(f.id);
                   setFocus(state.position!);
-                }} aria-pressed={f.id === flight.id}>
+                }} aria-pressed={f.id === flight?.id}>
                   <Plane size={15} className={parked(state) ? 'parked' : ''} />
                   {flightNumber(f, state)}
                 </button>
@@ -166,13 +166,13 @@ export function Surface({ feed }: { feed: Feed }) {
             })}
           </div>
         </div>
-        <div className="flight-info">
+        {position && flight && aircraft ? <div className="flight-info">
           <div><span>Aircraft</span><strong>{aircraft.id}</strong>{aircraft.model}</div>
           <div><span><PlaneLanding />Arrival</span><strong>{flight.inbound} · {flight.origin}</strong>{selected.arrivalTime.slice(11, 16)} UTC</div>
           <div><span><PlaneTakeoff />Departure</span><strong>{flight.outbound} · {flight.destination}</strong>{selected.departureTime.slice(11, 16)} UTC</div>
           <div><span>Stand</span><strong>{frame.plan?.assignments[flight.id].stand ?? flight.standId}</strong>{phases[selected.phase]}</div>
           <div><span>Position · m</span><strong>{Math.round(position.x)}, {Math.round(position.y)}</strong>HDG {selected.heading}°</div>
-        </div>
+        </div> : <p className="map-message">No aircraft on the ground.</p>}
       </section>
     </>
   );

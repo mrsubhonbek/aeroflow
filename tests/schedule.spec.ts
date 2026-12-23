@@ -1,6 +1,42 @@
 import { expect, test } from '@playwright/test';
 import type { Schedule } from '@aeroflow/shared';
 
+test('a clock update cancels a held diagonal drag instead of silently reassigning an active booking', async ({ page }) => {
+  const writes: string[] = [];
+  page.on('request', r => { if (r.method() === 'PATCH') writes.push(r.url()); });
+  let send!: (schedule: Schedule) => void;
+  await page.routeWebSocket('**/ws/schedule', socket => {
+    send = schedule => socket.send(JSON.stringify(schedule));
+  });
+  const response = page.waitForResponse('**/api/schedule');
+  await page.goto('/#timeline');
+  const schedule: Schedule = await (await response).json();
+  const day = schedule.day!;
+  const stand = day.bookings.find(b => b.kind === 'stand' && b.resourceId === 'A02' &&
+    b.start > Date.parse(schedule.modelTime!) + 600000)!;
+  const bar = page.locator(`[data-booking="${stand.id}"]`);
+  await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+  await bar.click();
+  const box = (await bar.boundingBox())!;
+  const dy = (await page.locator('[data-lane]').first().boundingBox())!.height;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 32, y + dy);
+  await expect(bar).toHaveClass(/dragging/);
+  send({ ...schedule, modelTime: new Date(stand.start).toISOString() });
+  await expect(bar).not.toHaveClass(/dragging/);
+  await page.mouse.up();
+  await expect(page.locator('.gantt-foot')).toContainText('Active');
+  await expect(page.getByLabel('Assigned to')).toHaveValue(stand.resourceId);
+  send({ ...schedule, modelTime: new Date(stand.end).toISOString() });
+  await expect(page.getByLabel('Assigned to')).toBeDisabled();
+  send(schedule);
+  await expect(bar).toHaveAttribute('data-editable', 'false');
+  expect(writes).toEqual([]);
+});
+
 test('scrolls from the actual first arrival to the last forecast with a bounded DOM', async ({ page }) => {
   const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#schedule');
@@ -74,6 +110,22 @@ test('worker filters and sorts the full data, latest input wins and operational 
   await expect(selected).toBeInViewport({ ratio: 0.99 });
   await expect(page.getByLabel('Assigned to')).toHaveValue(fuel.resourceId);
   await expect.poll(() => page.workers().length).toBe(0);
+  await page.getByRole('link', { name: 'Flight Schedule' }).click();
+  await expect(search).toHaveValue('lhr BA284');
+  await expect(page.getByLabel('Sort by')).toHaveValue('origin');
+  await expect(table).toHaveAttribute('aria-rowcount', '2');
+  await search.fill('LHR');
+  await page.getByLabel('Rotation type').selectOption('forecast');
+  await expect(table).toHaveAttribute('aria-rowcount', '12500');
+  const pane = table.getByRole('rowgroup');
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+  const middle = pane.locator('[aria-rowindex="6252"]');
+  await expect(middle).toBeInViewport();
+  await page.getByRole('link', { name: 'Resource Timeline' }).click();
+  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: 'Flight Schedule' }).click();
+  await expect(search).toHaveValue('LHR');
+  await expect(middle).toBeInViewport();
 });
 
 test('daily timeline covers 288 UTC cells, clips midnight and selects exact cards after scrolling', async ({ page }) => {
@@ -129,6 +181,12 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
   for (const [name, kind] of [['Stands', 'stand'], ['Fuel trucks', 'fuel'], ['Tugs', 'tug']] as const) {
     await page.getByRole('button', { name }).click();
     const bookings = day.bookings.filter(b => b.kind === kind);
+    const related = bookings.find(b => b.flightId === after.flightId && b.originalArrival === after.originalArrival);
+    if (related) await expect(card(related.id)).toHaveAttribute('aria-pressed', 'true');
+    else {
+      await expect(pane.locator('[aria-pressed=true]')).toHaveCount(0);
+      await expect(page.locator('.gantt-foot')).toContainText('outside the displayed UTC day');
+    }
     const bars = pane.locator('[data-booking]');
     await expect(bars).toHaveCount(bookings.length);
     await expect(bars.locator('svg')).toHaveCount(0);

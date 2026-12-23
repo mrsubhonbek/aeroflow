@@ -39,6 +39,7 @@ export class SimulationService implements OnApplicationBootstrap, OnModuleDestro
     // One writer, one outstanding insert. A failed write freezes model time.
     const tick = async () => {
       try {
+        const previous = state.current;
         state.current = await this.db.serialized(async client => {
           const plan = await latestPlan(client, state.airport);
           return append(client, { type: 'tick', ...nextFrame(state.airport, state.current, plan) });
@@ -47,6 +48,15 @@ export class SimulationService implements OnApplicationBootstrap, OnModuleDestro
         for (const socket of server.clients) {
           if (socket.bufferedAmount > 1024 * 1024) socket.terminate();
           else if (socket.readyState === WebSocket.OPEN) socket.send(message);
+        }
+        // Eligibility and the set of operational visits can change between
+        // periodic reconciliations, without a new dispatch version.
+        const { modelTime, transitions, stands, resources } = state.current;
+        if (previous.modelTime.slice(0, 10) !== modelTime.slice(0, 10) ||
+            transitions.some(t => t.to === 'landing') ||
+            stands.some((s, i) => s.occupiedBy !== previous.stands[i].occupiedBy) ||
+            resources.some((r, i) => r.flightId !== previous.resources[i].flightId)) {
+          void this.sync.refresh();
         }
       } catch (error) {
         Logger.error('Simulation tick failed', error);

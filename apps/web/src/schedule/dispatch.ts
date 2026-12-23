@@ -13,23 +13,38 @@ export function receive(board: Board, snapshot: ScheduleSnapshot, success?: stri
   const { rejection, ...schedule } = snapshot;
   const current = board.schedule;
   if (current && schedule.version < current.version) return board;
-  const samePlan = current && schedule.version === current.version;
-  if (samePlan && BigInt(rejection?.id ?? 0) < BigInt(board.rejectionId ?? 0)) return board;
-  // Simulation time can advance into another rotation without an edit.
-  const sameWindow = samePlan && schedule.windows.stand <= current.windows.stand &&
-    (schedule.day?.start ?? 0) <= (current.day?.start ?? 0);
-  // Keep the clock fresh without rebuilding the forecast index on every heartbeat.
-  const modelTime = (schedule.modelTime ?? '') > (board.modelTime ?? '') ? schedule.modelTime : board.modelTime;
-  const sameEvent = samePlan && board.rejectionId === rejection?.id;
-  if (sameEvent && !success && sameWindow && modelTime === board.modelTime) return board;
-  const next: Board = { schedule: sameWindow ? current : schedule, modelTime, rejectionId: rejection?.id };
-  if (sameEvent && !success) return { ...next, notice: board.notice };
+  const samePlan = current?.version === schedule.version;
+  const older = samePlan && ((schedule.modelTime ?? '') < (board.modelTime ?? '') ||
+    (schedule.day?.start ?? 0) < (current.day?.start ?? 0) ||
+    (!schedule.modelTime && schedule.windows.stand < current.windows.stand));
+  // An early landing can change one visit without advancing the first grid
+  // line. Do not rebuild the forecast for clock-only updates.
+  const reuse = samePlan && (older || (
+    schedule.windows.stand === current.windows.stand && schedule.day?.start === current.day?.start &&
+    schedule.rows.every((row, i) => row.arrivalTime === current.rows[i]?.arrivalTime)
+  ));
+  const modelTime = older ? board.modelTime : schedule.modelTime;
+  // A late rejection can be new even if its model clock is already behind.
+  const newRejection = BigInt(rejection?.id ?? 0) > BigInt(board.rejectionId ?? 0);
+  const confirmation = success && !older && !board.rejectionId;
+  if (samePlan && !newRejection && !confirmation) {
+    if (reuse && modelTime === board.modelTime) return board;
+    return { ...board, schedule: reuse ? current : schedule, modelTime };
+  }
+  const next: Board = { schedule: reuse ? current : schedule, modelTime, rejectionId: rejection?.id };
   if (rejection) {
     const { conflict, move } = rejection;
     const flight = schedule.rows.find(row => row.flightId === move.flightId)!;
+    const booking = 'bookingId' in move && schedule.day?.bookings.find(b => b.id === move.bookingId);
+    const blocker = schedule.day?.bookings.find(b => b.id === conflict.blockingBookingId);
+    const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+    const blockingFlight = blocker && schedule.rows.find(r => r.flightId === blocker.flightId);
+    const visit = `${flight.inbound} / ${flight.outbound}${booking ? ` at ${clock(booking.start)} UTC` : ''}`;
+    const detail = blockingFlight && blocker
+      ? ` ${blockingFlight.inbound} / ${blockingFlight.outbound} · ${clock(blocker.start)}–${clock(blocker.end)} UTC.` : '';
     next.notice = {
       error: true, kind: move.kind, blocker: conflict.blockingBookingId ?? conflict.blockingFlightId,
-      message: `${flight.inbound} / ${flight.outbound} on ${move.target} rejected. ${conflict.message}`,
+      message: `${visit} on ${move.target} rejected. ${conflict.message}${detail}`,
     };
   } else if (success) {
     next.notice = { error: false, message: success };

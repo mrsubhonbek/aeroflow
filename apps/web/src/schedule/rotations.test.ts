@@ -33,11 +33,21 @@ test('only the operational arrival uses its exact booking, never an adjacent vis
       { ...stand, id: 'later', originalArrival: originalArrival + 4800000, resourceId: 'A01' }, stand,
     ],
   };
-  const updated = { ...schedule, day };
+  const visit = {
+    arrival: originalArrival + 300000, departure: originalArrival + 3180000,
+    assignment: { ...first.assignment, stand: 'A02', routeId: 'R-A02', tug: 'TUG-A06' },
+  };
+  const updated = { ...schedule, rows: [{ ...first, visit }, schedule.rows[1]], day };
   expect(rotationAt(updated, 0).bookings?.stand).toBe(stand);
-  expect(rotationAt(updated, 0).assignment.stand).toBe('A02');
+  expect(rotationAt(updated, 0).bookings?.tug).toBeUndefined();
+  expect(rotationAt(updated, 0)).toMatchObject(visit);
   expect(rotationAt(updated, 2)).toEqual(rotationAt(schedule, 2));
   expect(first.assignment.stand).toBe('A05');
+  const records = buildIndex(updated);
+  expect(records[0].date).toBe('2026-01-02');
+  expect([...findRotations(records, { ...query, search: 'BA284 2026-01-02 TUG-A06' })]).toEqual([0]);
+  expect(findRotations(records, { ...query, scope: 'forecast', search: 'TUG-A06' })).toHaveLength(0);
+  expect(records.at(-2)).toEqual(index.at(-2));
 });
 
 test('only the server cycle is editable; forecast follows the same assignments and UTC offsets', () => {

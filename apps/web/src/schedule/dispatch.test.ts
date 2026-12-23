@@ -51,6 +51,19 @@ test('a later simulation window is restored even if the plan version did not cha
   expect(receive(restored, snapshot(3))).toBe(restored);
 });
 
+test('an early landing changes just one operational anchor in the same window and late responses cannot undo it', () => {
+  const first = { ...snapshot(3), modelTime: '2026-01-01T09:14:50Z' };
+  const next = { ...first, modelTime: '2026-01-01T09:15:00Z',
+    rows: [{ ...first.rows[0], arrivalTime: '2026-01-01T09:20:00Z' }] };
+  const board = receive(receive({}, first), next);
+  expect(board.schedule?.rows).toEqual(next.rows);
+  expect(receive(board, first, 'Old success')).toBe(board);
+  const rejected = receive(board, { ...first, rejection: snapshot(3, '12').rejection });
+  expect(rejected.schedule).toBe(board.schedule);
+  expect(rejected.notice?.error).toBe(true);
+  expect(receive(rejected, first, 'Late success')).toBe(rejected);
+});
+
 test('heartbeats refresh booking eligibility without reindexing; midnight replaces the day even in the same window', () => {
   const first = snapshot(1);
   first.day = { start: 0, end: 86400000, stepMs: 300000, intervalCount: 288, bookings: [] };

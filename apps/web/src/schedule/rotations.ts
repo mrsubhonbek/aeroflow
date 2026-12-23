@@ -36,14 +36,15 @@ export function rotationAt(schedule: Schedule, index: number) {
   const { origin, assignment } = source;
   if (!cycle) {
     const bookings: Partial<Record<Lane, Booking>> = {};
-    const current = { ...assignment };
+    const current = { ...(source.visit?.assignment ?? assignment) };
     for (const b of schedule.day?.bookings ?? []) {
       if (b.flightId !== source.flightId || b.originalArrival !== arrival) continue;
       bookings[b.kind] = b;
       current[b.kind] = b.resourceId;
     }
     return {
-      arrival, departure, origin, assignment: current, operational: source, bookings,
+      arrival: source.visit?.arrival ?? arrival, departure: source.visit?.departure ?? departure,
+      origin, assignment: current, operational: source, bookings,
       inbound: source.inbound, outbound: source.outbound,
       destination: source.destination, aircraftId: source.aircraftId,
     };

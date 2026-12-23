@@ -11,16 +11,22 @@ const date = new Intl.DateTimeFormat('en-GB', {
 });
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
+export interface TableView {
+  query?: Query;
+  scroll: number;
+}
+
 interface Props {
   schedule: Schedule;
   open: (booking: Booking) => void;
+  view: TableView;
 }
 
-function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array }) {
+function WindowedRows({ schedule, open, view, order }: Props & { order: Uint32Array }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ height: 0, row: 68 });
   const previousRow = useRef(size.row);
-  const [top, setTop] = useState(0);
+  const [top, setTop] = useState(view.scroll * size.row);
   useLayoutEffect(() => {
     const pane = viewport.current!;
     const measure = () => {
@@ -28,6 +34,7 @@ function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array })
       setSize({ height: pane.clientHeight, row });
     };
     measure();
+    pane.scrollTop = view.scroll * size.row;
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
     return () => observer.disconnect();
@@ -58,7 +65,11 @@ function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array })
           <div role="columnheader">Type</div>
         </div>
         <div ref={viewport} className="flight-scroll" role="rowgroup" tabIndex={0}
-          aria-label="Scheduled rotations" onScroll={event => setTop(event.currentTarget.scrollTop)}>
+          aria-label="Scheduled rotations" onScroll={event => {
+            const offset = event.currentTarget.scrollTop;
+            view.scroll = offset / size.row;
+            setTop(offset);
+          }}>
           <div style={{ height: order.length * size.row, position: 'relative' }}>
             {Array.from(order.subarray(from, to), (index, i) => {
               const r = rotationAt(schedule, index);
@@ -98,8 +109,8 @@ function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array })
   );
 }
 
-export function FlightTable({ schedule, open }: Props) {
-  const [query, setQuery] = useState(initial);
+export function FlightTable({ schedule, open, view }: Props) {
+  const [query, setQuery] = useState(view.query ?? initial);
   const [result, setResult] = useState<Result & { queryKey: string }>();
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -124,6 +135,8 @@ export function FlightTable({ schedule, open }: Props) {
     instance.onmessage = ({ data }: MessageEvent<Result>) => {
       if (data.id !== id) return;
       // Only a new user query should reset the viewport, not a remote edit.
+      if (view.query !== query) view.scroll = 0;
+      view.query = query;
       setResult({ ...data, queryKey: JSON.stringify(query) });
       setPending(false);
     };
@@ -159,7 +172,7 @@ export function FlightTable({ schedule, open }: Props) {
         <div aria-busy={pending}>
           {!result ? <p className="flight-empty">Preparing rotations…</p> :
             result.order.length
-              ? <WindowedRows key={result.queryKey} schedule={schedule} open={open} order={result.order} />
+              ? <WindowedRows key={result.queryKey} schedule={schedule} open={open} view={view} order={result.order} />
               : <p className="flight-empty">No matching rotations. Change your search or rotation type.</p>}
         </div>}
     </section>

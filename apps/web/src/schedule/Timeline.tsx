@@ -23,6 +23,7 @@ interface Props {
 interface Drag {
   schedule: Schedule;
   booking: Booking;
+  future: boolean;
   pointer: number;
   zone: Zone;
   track: HTMLElement;
@@ -58,9 +59,10 @@ function zoneFor(event: PointerEvent<HTMLButtonElement>, future: boolean) {
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
-export function Timeline({ schedule: latest, modelTime, selected, choose, submit, saving, connected, blocker }: Props) {
+export function Timeline({ schedule: latest, modelTime, selected, choose: select, submit, saving, connected, blocker }: Props) {
   const [drag, setDrag] = useState<Drag>();
   const [edge, setEdge] = useState<string>();
+  const [outside, setOutside] = useState<Lane>();
   const preview = drag?.preview;
   // Keep the captured card mounted and submit the version seen at pickup.
   const schedule = drag?.schedule ?? latest;
@@ -72,7 +74,7 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
       b.originalArrival === Date.parse(first.arrivalTime) && b.end > now)
     ?? day.bookings.find(b => b.kind === 'stand' && b.end > now)
     ?? day.bookings[0];
-  const { kind } = active;
+  const kind = outside ?? active.kind;
   const cards = day.bookings.filter(b => b.kind === kind);
   const displayed = preview?.booking ?? active;
   const row = schedule.rows.find(r => r.flightId === displayed.flightId)!;
@@ -81,9 +83,13 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
   const range = (b: Booking) => `${clock(b.start)}${b.start < day.start ? ' (−1d)' : ''} – ${clock(b.end)}${b.end >= day.end ? ' (+1d)' : ''}`;
   const scroller = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!connected) setDrag(undefined);
-  }, [connected]);
+  // Never downgrade a captured time + resource change to a resource-only
+  // move if the operation starts while the pointer is held.
+  useLayoutEffect(() => {
+    if (drag && (!connected || now >= drag.booking.end || (drag.future && now >= drag.booking.start))) {
+      setDrag(undefined);
+    }
+  }, [connected, drag, now]);
 
   useEffect(() => {
     if (drag?.pointer === undefined) return;
@@ -101,31 +107,39 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
     if (drag) setDrag({ ...drag, x, y, preview: atPoint(drag, x, y, now) });
   }
 
+  function choose(booking: Booking) {
+    setOutside(undefined);
+    select(booking);
+  }
+
   // Centre on entry from Schedule and when switching resource types. A click
   // on a visible card must not pull the horizontal viewport back to "now".
   useLayoutEffect(() => {
     if (active.id !== selected) choose(active);
     const pane = scroller.current!;
-    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]')!;
+    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]');
     const width = pane.clientWidth - pane.querySelector<HTMLElement>('.lane-name')!.offsetWidth;
-    pane.scrollLeft = bar.offsetLeft + (bar.offsetWidth - width) / 2;
+    const center = bar ? bar.offsetLeft + bar.offsetWidth / 2 :
+      (active.start - day.start) / (day.end - day.start) * pane.querySelector<HTMLElement>('.lane-track')!.offsetWidth;
+    pane.scrollLeft = center - width / 2;
   }, [kind]);
 
   useLayoutEffect(() => {
     const pane = scroller.current!;
-    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]')!;
+    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]');
+    if (!bar) return;
     const top = pane.querySelector('.gantt-axis')!.getBoundingClientRect().bottom;
     const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
     const rect = bar.getBoundingClientRect();
     if (rect.top < top) pane.scrollTop += rect.top - top - 8;
     if (rect.bottom > bottom) pane.scrollTop += rect.bottom - bottom + 8;
-  }, [active.id, active.resourceId]);
+  }, [active.id, active.resourceId, kind]);
 
   function switchLane(lane: Lane) {
-    const matches = day.bookings.filter(b => b.kind === lane && b.flightId === active.flightId);
-    // At midnight a related operation can be entirely outside the visible day.
-    const distance = (b: Booking) => Math.abs(b.originalArrival - active.originalArrival);
-    choose(matches.reduce((nearest, b) => distance(b) < distance(nearest) ? b : nearest));
+    const match = day.bookings.find(b => b.kind === lane && b.flightId === active.flightId &&
+      b.originalArrival === active.originalArrival);
+    if (match) choose(match);
+    else setOutside(lane);
   }
 
   return (
@@ -187,7 +201,7 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
                         const track = event.currentTarget.parentElement!;
                         event.currentTarget.setPointerCapture(event.pointerId);
                         setDrag({
-                          schedule, booking: b, pointer: event.pointerId, zone: zoneFor(event, future), track,
+                          schedule, booking: b, future, pointer: event.pointerId, zone: zoneFor(event, future), track,
                           origin: event.clientX - track.getBoundingClientRect().left, x: event.clientX, y: event.clientY,
                         });
                       }}
@@ -218,7 +232,10 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
           ))}
         </div>
       </div>
-      <div className="row gantt-foot">
+      {outside && !preview ? <div className="row gantt-foot">
+        <strong>{row.inbound} / {row.outbound}</strong>
+        <span>This operation is outside the displayed UTC day. Select a booking.</span>
+      </div> : <div className="row gantt-foot">
         <strong>{row.inbound} / {row.outbound}</strong>
         <span>{range(displayed)} UTC</span>
         <span className={preview ? 'preview' : active.start <= now && active.end > now ? 'good' : ''}>
@@ -230,7 +247,7 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, submit
             {schedule.lanes[kind].map(id => <option key={id}>{id}</option>)}
           </select>
         </label>
-      </div>
+      </div>}
     </section>
   );
 }

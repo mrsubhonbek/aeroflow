@@ -2,7 +2,7 @@ import type {
   Airport, FlightState, Phase, Plan, Point, Resource, ResourceState, Route, SimulationFrame,
 } from '@aeroflow/shared';
 import { initialPlan, starts } from './allocations';
-import { rotationsAt, type rotationTiming } from './rotation';
+import { rotationsAt, visitAssignment, type rotationTiming } from './rotation';
 
 type Timing = ReturnType<typeof rotationTiming>;
 const phases = Object.keys(starts) as Phase[];
@@ -89,15 +89,11 @@ export function nextFrame(
 
   // Persisted flight order is the tie-breaker for changes on the same tick.
   for (const timing of rotationsAt(airport, plan, time)) {
-    const { stand, fuel, tug, phases: times } = timing;
+    const { stand, phases: times } = timing;
     const { flightId, originalArrival } = stand;
     const phase = phases.filter(key => time >= times[key]).at(-1)!;
     const base = plan.assignments[flightId];
-    const assignment = {
-      stand: stand.resourceId, fuel: fuel.resourceId, tug: tug.resourceId,
-      routeId: stand.resourceId === base.stand ? base.routeId
-        : airport.flights.find(f => f.standId === stand.resourceId)!.routeId,
-    };
+    const assignment = visitAssignment(airport, plan, timing);
     if (assignment.stand !== base.stand || assignment.fuel !== base.fuel || assignment.tug !== base.tug) {
       effective ??= { ...plan.assignments };
       effective[flightId] = assignment;

@@ -53,6 +53,10 @@ test('a later visit changes route only at its landing and never overwrites the n
   const schedule = dailyScheduleFor(demo, parked, plan);
   expect(Date.parse(schedule.rows[0].arrivalTime)).toBe(arrival);
   expect(schedule.rows[0].assignment).toEqual(base.assignments.F01);
+  expect(schedule.rows[0].visit).toEqual({
+    arrival: utc('09:23:10'), departure: utc('10:11:10'), assignment: parked.plan!.assignments.F01,
+  });
+  expect(dailyScheduleFor(demo, gap, plan).rows[0].visit).toEqual(dailyScheduleFor(demo, first, base).rows[0].visit);
 
   let resumed: SimulationFrame = JSON.parse(JSON.stringify(parked));
   while (Date.parse(resumed.modelTime) < utc('10:38:10')) resumed = nextFrame(demo, resumed);
@@ -136,10 +140,17 @@ test('active point assignments take effect together at N+1, including on an old 
 });
 
 test('a shifted visit spans midnight; its original late-night landing does not reappear', () => {
-  const plan = edit(base, 'stand', { type: 'move', steps: 1, resourceId: 'A08' }, utc('23:28:10'));
+  const moved = edit(base, 'stand', { type: 'move', steps: 1, resourceId: 'A08' }, utc('23:28:10'));
+  const plan = edit(moved, 'fuel', { type: 'move', steps: 0, resourceId: 'FUEL-A08' }, utc('23:28:10'));
   expect(at(plan, '23:28:10').flights[3].phase).toBe('airborne');
   expect(at(plan, '23:33:10').flights[3].phase).toBe('landing');
   const midnight = at(plan, '00:00:00', 2);
+  const schedule = dailyScheduleFor(demo, midnight, plan);
+  expect(schedule.day.bookings.some(b => b.kind === 'fuel' && b.originalArrival === utc('23:28:10'))).toBe(false);
+  expect(schedule.rows[3].visit).toEqual({
+    arrival: utc('23:33:10'), departure: utc('00:21:10', 2),
+    assignment: { stand: 'A08', routeId: 'R-A08', fuel: 'FUEL-A08', tug: 'TUG-A04' },
+  });
   expect(midnight.stands[7].occupiedBy).toBe('F04');
   expect(midnight.flights[3]).toMatchObject({
     phase: 'boarding', arrivalTime: '2026-01-01T23:33:10.000Z', departureTime: '2026-01-02T00:21:10.000Z',

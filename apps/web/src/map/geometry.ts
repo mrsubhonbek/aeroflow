@@ -1,4 +1,4 @@
-import type { Airport, FlightState, Point, Route } from '@aeroflow/shared';
+import type { Airport, FlightState, Point, ResourceState, Route, SimulationFrame } from '@aeroflow/shared';
 
 export function fit(airport: Pick<Airport, 'routes'>, width: number, height: number) {
   const points = airport.routes.flatMap(r => [...r.landing, ...r.taxiIn, ...r.taxiOut, ...r.takeoff]);
@@ -42,6 +42,25 @@ export function zoomAt(view: View, factor: number, anchor?: Point): View {
 
 export function mix(a: Point, b: Point, t: number): Point {
   return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+// A flight ID and even a route can be reused on consecutive ticks. Only
+// interpolate samples from one uninterrupted visit on the same path.
+export function priorSample(previous: SimulationFrame | undefined, frame: SimulationFrame, id: string) {
+  if (!previous || previous.sequence + 1 !== frame.sequence ||
+      previous.plan?.assignments[id]?.routeId !== frame.plan?.assignments[id]?.routeId) return;
+  const from = previous.flights.find(f => f.flightId === id);
+  const to = frame.flights.find(f => f.flightId === id);
+  if (from && to && (from.originalArrival ?? Date.parse(from.arrivalTime)) ===
+    (to.originalArrival ?? Date.parse(to.arrivalTime))) return from;
+}
+
+export function vehiclePosition(previous: SimulationFrame | undefined, frame: SimulationFrame, unit: ResourceState, t: number) {
+  const from = previous?.resources.find(r => r.resourceId === unit.resourceId);
+  if (!unit.flightId || from?.flightId !== unit.flightId || !priorSample(previous, frame, unit.flightId)) {
+    return unit.position;
+  }
+  return mix(from.position, unit.position, t);
 }
 
 // Interpolate only between authoritative positions. At a taxiway corner the

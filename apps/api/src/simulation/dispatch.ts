@@ -1,13 +1,21 @@
 import type {
-  Airport, BookingChange, Conflict, Dispatch, Move, Plan, SimulationFrame,
+  Airport, BookingChange, Conflict, Dispatch, Plan, SimulationFrame,
 } from '@aeroflow/shared';
-import { applyMove, conflictFor, scheduleFor, staleVersion, validMove } from './allocations';
-import { bookingDay, bookingFor, bookingsBetween, proposeBookingEdit } from './bookings';
-import { blockedBy, rotationConflict } from './rotation';
+import { scheduleFor, staleVersion } from './allocations';
+import { bookingDay, bookingFor, proposeBookingEdit } from './bookings';
+import { rotationConflict, rotationTiming, visitAssignment } from './rotation';
 
 export function dailyScheduleFor(airport: Airport, frame: SimulationFrame, plan: Plan) {
+  const schedule = scheduleFor(airport, frame, plan);
+  for (const row of schedule.rows) {
+    const timing = rotationTiming(plan, { flightId: row.flightId, originalArrival: Date.parse(row.arrivalTime) });
+    row.visit = {
+      arrival: timing.phases.landing, departure: timing.phases.takeoff,
+      assignment: visitAssignment(airport, plan, timing),
+    };
+  }
   return {
-    ...scheduleFor(airport, frame, plan),
+    ...schedule,
     modelTime: frame.modelTime,
     day: bookingDay(airport, plan, frame.modelTime),
   };
@@ -28,28 +36,11 @@ function validChange(input: unknown, schedule: DailySchedule): input is BookingC
   return keys === 2 || (keys === 3 && typeof edit.resourceId === 'string');
 }
 
-// The old UI changes a repeating assignment. Its cycle check alone cannot see
-// a reservation moved into the target lane by a previous point edit.
-function legacyChange(airport: Airport, plan: Plan, schedule: DailySchedule, move: Move): Decision {
-  const conflict = conflictFor(schedule, move);
-  if (conflict) return { move, conflict };
-  if (plan.assignments[move.flightId][move.kind] === move.target) return { move, updated: plan };
-  const updated = applyMove(airport, plan, move);
-  for (const other of Object.values(plan.bookingOverrides ?? {})) {
-    if (other.kind !== move.kind || other.resourceId !== move.target) continue;
-    const overlaps = bookingsBetween(airport, updated, other.start, other.end).some(b =>
-      b.id !== other.id && b.flightId === move.flightId && b.kind === move.kind && b.resourceId === move.target);
-    if (overlaps) return { move, conflict: blockedBy(other, `${move.target} is reserved for another operation.`) };
-  }
-  return { move, updated };
-}
-
 // Undefined means malformed input, not a rejected dispatch. Resolve all
 // identity, timing and lane data from the same locked snapshot as the version.
 export function decideChange(
   airport: Airport, plan: Plan, schedule: DailySchedule, input: unknown,
 ): Decision | undefined {
-  if (validMove(input, schedule)) return legacyChange(airport, plan, schedule, input);
   if (!validChange(input, schedule)) return;
   const { bookingId, edit, version } = input;
   const booking = schedule.day.bookings.find(b => b.id === bookingId);
