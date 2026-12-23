@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { Fuel, SquareParking, Truck } from 'lucide-react';
-import type { Booking, Lane, Schedule } from '@aeroflow/shared';
+import type { Booking, BookingEdit, Lane, Schedule } from '@aeroflow/shared';
+import { previewEdit, zoneAt, type Zone } from './gesture';
 
 const lanes = [
   { kind: 'stand', name: 'Stands', icon: SquareParking },
@@ -13,22 +14,54 @@ interface Props {
   modelTime: string;
   selected: string;
   choose: (booking: Booking) => void;
-  move: (booking: Booking, target: string, version: number) => void;
+  submit: (booking: Booking, edit: BookingEdit, version: number) => void;
   saving: boolean;
   connected: boolean;
   blocker?: string;
 }
 
-function laneAt(event: PointerEvent) {
-  return document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-lane]')?.dataset.lane;
+interface Drag {
+  schedule: Schedule;
+  booking: Booking;
+  pointer: number;
+  zone: Zone;
+  track: HTMLElement;
+  origin: number;
+  x: number;
+  y: number;
+  preview?: { booking: Booking; edit: BookingEdit; offsetY: number };
+}
+
+function atPoint(drag: Drag, x: number, y: number, now: number): Drag['preview'] {
+  const hit = document.elementFromPoint(x, y);
+  const lane = hit?.closest<HTMLElement>('[data-lane]');
+  if (!lane) return;
+  const { booking, zone, track, origin } = drag;
+  const day = drag.schedule.day!;
+  const rect = track.getBoundingClientRect();
+  // Measure in track coordinates so scrolling during capture counts as motion.
+  // The pinned resource column is a resource-only drop target, not a time.
+  const pinned = hit?.closest('.lane-name');
+  if (pinned && zone !== 'move') return;
+  const ticks = pinned ? 0 : (x - rect.left - origin) / (rect.width / day.intervalCount);
+  const preview = previewEdit(day, booking, zone, ticks, lane.dataset.lane!, now);
+  if (!preview) return;
+  const offsetY = zone === 'move' ? lane.querySelector('.lane-track')!.getBoundingClientRect().top - rect.top : 0;
+  return { ...preview, offsetY };
+}
+
+function zoneFor(event: PointerEvent<HTMLButtonElement>, future: boolean) {
+  if (!future) return 'move';
+  const rect = event.currentTarget.getBoundingClientRect();
+  return zoneAt(event.clientX - rect.left, rect.width);
 }
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
-export function Timeline({ schedule: latest, modelTime, selected, choose, move, saving, connected, blocker }: Props) {
-  const [drag, setDrag] = useState<{
-    schedule: Schedule; bookingId: string; pointer: number; y: number; delta: number; target?: string;
-  }>();
+export function Timeline({ schedule: latest, modelTime, selected, choose, submit, saving, connected, blocker }: Props) {
+  const [drag, setDrag] = useState<Drag>();
+  const [edge, setEdge] = useState<string>();
+  const preview = drag?.preview;
   // Keep the captured card mounted and submit the version seen at pickup.
   const schedule = drag?.schedule ?? latest;
   const day = schedule.day!;
@@ -41,7 +74,8 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, move, 
     ?? day.bookings[0];
   const { kind } = active;
   const cards = day.bookings.filter(b => b.kind === kind);
-  const row = schedule.rows.find(r => r.flightId === active.flightId)!;
+  const displayed = preview?.booking ?? active;
+  const row = schedule.rows.find(r => r.flightId === displayed.flightId)!;
   const Icon = lanes.find(l => l.kind === kind)!.icon;
   const percent = (ms: number) => `${100 * ms / (day.end - day.start)}%`;
   const range = (b: Booking) => `${clock(b.start)}${b.start < day.start ? ' (−1d)' : ''} – ${clock(b.end)}${b.end >= day.end ? ' (+1d)' : ''}`;
@@ -50,6 +84,22 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, move, 
   useEffect(() => {
     if (!connected) setDrag(undefined);
   }, [connected]);
+
+  useEffect(() => {
+    if (drag?.pointer === undefined) return;
+    const cancel = () => setDrag(undefined);
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel(); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [drag?.pointer]);
+
+  function updateDrag(x: number, y: number) {
+    if (drag) setDrag({ ...drag, x, y, preview: atPoint(drag, x, y, now) });
+  }
 
   // Centre on entry from Schedule and when switching resource types. A click
   // on a visible card must not pull the horizontal viewport back to "now".
@@ -83,14 +133,15 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, move, 
       <div className="row gantt-head">
         <div className="lane-picker">
           {lanes.map(lane => (
-            <button key={lane.kind} disabled={saving} aria-pressed={kind === lane.kind}
+            <button key={lane.kind} disabled={saving || !!drag} aria-pressed={kind === lane.kind}
               onClick={() => switchLane(lane.kind)}><lane.icon />{lane.name}</button>
           ))}
         </div>
-        <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving assignment…'
-          : 'Drag between rows to reassign one booking.'}</p>
+        <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving booking…'
+          : 'Drag to move. Drag either edge to resize.'}</p>
       </div>
-      <div className="gantt-scroll" ref={scroller} tabIndex={0} role="region" aria-label="Daily bookings">
+      <div className="gantt-scroll" ref={scroller} tabIndex={0} role="region" aria-label="Daily bookings"
+        data-gesture={drag?.zone} onScroll={() => { if (drag) updateDrag(drag.x, drag.y); }}>
         <div className={`gantt gantt-${kind}`} style={{ width: `calc(var(--lane-width) + ${day.intervalCount} * var(--tick))` }}>
           <div className="gantt-axis">
             <strong>Resource<small>UTC</small></strong>
@@ -108,48 +159,57 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, move, 
             </div>
           </div>
           {schedule.lanes[kind].map(id => (
-            <div key={id} data-lane={id} className={`lane ${drag?.target === id ? 'drop-target' : ''}`}>
+            <div key={id} data-lane={id} className={`lane ${preview?.booking.resourceId === id ? 'drop-target' : ''}`}>
               <div className="lane-name"><Icon />{id}</div>
               <div className="lane-track">
                 {cards.filter(b => b.resourceId === id).map(b => {
                   const index = schedule.rows.findIndex(r => r.flightId === b.flightId);
                   const flight = schedule.rows[index];
-                  const label = `${flight.inbound} / ${flight.outbound} on ${id} · ${range(b)} UTC`;
-                  const dragging = drag?.bookingId === b.id && Math.abs(drag.delta) > 3;
+                  const dragging = preview?.booking.id === b.id;
+                  const shown = dragging ? preview.booking : b;
+                  const label = `${flight.inbound} / ${flight.outbound} on ${shown.resourceId} · ${range(shown)} UTC`;
                   const editable = connected && !saving && b.end > now;
-                  const start = Math.max(day.start, b.start);
-                  const end = Math.min(day.end, b.end);
+                  const future = editable && b.start > now;
+                  const start = Math.max(day.start, shown.start);
+                  const end = Math.min(day.end, shown.end);
                   return (
-                    <button key={b.id} data-booking={b.id} aria-label={label} title={label} aria-pressed={active.id === b.id}
+                    <button key={b.id} data-booking={b.id} aria-label={label} title={label} aria-pressed={displayed.id === b.id}
                       className={`reservation hue-${index % 4}${b.id === blocker ? ' blocking' : ''}${dragging ? ' dragging' : ''}`}
-                      data-editable={editable} data-before={b.start < day.start} data-after={b.end > day.end}
+                      data-editable={editable} data-edge={future && edge === b.id}
+                      data-before={shown.start < day.start} data-after={shown.end > day.end}
                       style={{
                         left: percent(start - day.start), width: percent(end - start),
-                        transform: dragging ? `translateY(${drag.delta}px)` : undefined,
+                        transform: dragging ? `translateY(${preview.offsetY}px)` : undefined,
                       }}
                       onClick={() => choose(b)}
                       onPointerDown={event => {
-                        if (!editable || !event.isPrimary || event.button !== 0) return;
+                        if (!editable || drag || !event.isPrimary || event.button !== 0) return;
+                        const track = event.currentTarget.parentElement!;
                         event.currentTarget.setPointerCapture(event.pointerId);
-                        setDrag({ schedule, bookingId: b.id, pointer: event.pointerId, y: event.clientY, delta: 0 });
+                        setDrag({
+                          schedule, booking: b, pointer: event.pointerId, zone: zoneFor(event, future), track,
+                          origin: event.clientX - track.getBoundingClientRect().left, x: event.clientX, y: event.clientY,
+                        });
                       }}
                       onPointerMove={event => {
-                        if (drag?.pointer !== event.pointerId) return;
-                        setDrag({ ...drag, delta: event.clientY - drag.y, target: laneAt(event) });
+                        if (!drag) setEdge(zoneFor(event, future) === 'move' ? undefined : b.id);
+                        else if (drag.pointer === event.pointerId) updateDrag(event.clientX, event.clientY);
                       }}
+                      onPointerLeave={() => setEdge(undefined)}
                       onPointerUp={event => {
                         if (drag?.pointer !== event.pointerId) return;
-                        const destination = laneAt(event);
+                        const drop = atPoint(drag, event.clientX, event.clientY, now);
                         setDrag(undefined);
-                        if (destination && Math.abs(event.clientY - drag.y) > 3) {
-                          choose(b);
-                          move(b, destination, schedule.version);
+                        if (drop) {
+                          choose(drag.booking);
+                          submit(drag.booking, drop.edit, drag.schedule.version);
                         }
                       }}
-                      onPointerCancel={() => setDrag(undefined)}>
+                      onPointerCancel={() => setDrag(undefined)}
+                      onLostPointerCapture={event => { if (event.pointerId === drag?.pointer) setDrag(undefined); }}>
                       <b>{kind === 'tug' ? flight.outbound : flight.inbound}</b>
                       <span>{flight.origin} · {flight.destination}</span>
-                      <small>{clock(b.start)} – {clock(b.end)}</small>
+                      <small>{clock(shown.start)} – {clock(shown.end)}</small>
                     </button>
                   );
                 })}
@@ -160,13 +220,13 @@ export function Timeline({ schedule: latest, modelTime, selected, choose, move, 
       </div>
       <div className="row gantt-foot">
         <strong>{row.inbound} / {row.outbound}</strong>
-        <span>{range(active)} UTC</span>
-        <span className={active.start <= now && active.end > now ? 'good' : ''}>
-          {active.end <= now ? 'Completed' : active.start <= now ? 'Active' : 'Upcoming'}
+        <span>{range(displayed)} UTC</span>
+        <span className={preview ? 'preview' : active.start <= now && active.end > now ? 'good' : ''}>
+          {preview ? 'Preview' : active.end <= now ? 'Completed' : active.start <= now ? 'Active' : 'Upcoming'}
         </span>
         <label>Assigned to
-          <select value={active.resourceId} disabled={saving || !connected || active.end <= now}
-            onChange={event => move(active, event.target.value, schedule.version)}>
+          <select value={displayed.resourceId} disabled={saving || !!drag || !connected || active.end <= now}
+            onChange={event => submit(active, { type: 'move', steps: 0, resourceId: event.target.value }, schedule.version)}>
             {schedule.lanes[kind].map(id => <option key={id}>{id}</option>)}
           </select>
         </label>

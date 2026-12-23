@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, ChartGantt, CircleAlert, CircleCheck } from 'lucide-react';
-import type { Booking, BookingChange, MoveResult, ScheduleSnapshot } from '@aeroflow/shared';
+import type { Booking, BookingChange, BookingEdit, MoveResult, ScheduleSnapshot } from '@aeroflow/shared';
 import { receive, type Board } from './dispatch';
 import { Timeline } from './Timeline';
 import { FlightTable } from './FlightTable';
@@ -69,11 +69,10 @@ export function Planning({ timeline }: { timeline: boolean }) {
     }
   }
 
-  async function move(booking: Booking, target: string, version: number) {
-    if (!connected || saving || booking.resourceId === target) return;
-    const change: BookingChange = {
-      bookingId: booking.id, version, edit: { type: 'move', steps: 0, resourceId: target },
-    };
+  async function submit(booking: Booking, edit: BookingEdit, version: number) {
+    if (!connected || saving) return;
+    if (!edit.steps && (edit.type !== 'move' || !edit.resourceId || edit.resourceId === booking.resourceId)) return;
+    const change: BookingChange = { bookingId: booking.id, version, edit };
     setSaving(true);
     try {
       const response = await fetch('/api/schedule', {
@@ -83,7 +82,9 @@ export function Planning({ timeline }: { timeline: boolean }) {
       if (!response.ok && response.status !== 409) throw new Error();
       const result: MoveResult = await response.json();
       const row = result.schedule.rows.find(r => r.flightId === booking.flightId)!;
-      const success = `${row.inbound} / ${row.outbound} reassigned from ${booking.resourceId} to ${target}.`;
+      const action = edit.type === 'resize' ? `updated ${edit.edge} time`
+        : edit.resourceId ? `reassigned from ${booking.resourceId} to ${edit.resourceId}` : 'rescheduled';
+      const success = `${row.inbound} / ${row.outbound} ${action}.`;
       setBoard(board => receive(board, result.schedule, result.conflict ? undefined : success));
     } catch {
       setBoard(board => board.schedule?.version !== version ? board : {
@@ -124,7 +125,7 @@ export function Planning({ timeline }: { timeline: boolean }) {
       {schedule && (timeline
         ? day && modelTime
           ? <Timeline key={day.start} schedule={schedule} modelTime={modelTime} selected={selected}
-              choose={choose} move={move} saving={saving} connected={connected} blocker={notice?.blocker} />
+              choose={choose} submit={submit} saving={saving} connected={connected} blocker={notice?.blocker} />
           : <p className="waiting" role="alert">Daily reservations are unavailable.</p>
         : <FlightTable schedule={schedule} open={choose} />)}
     </main>

@@ -184,7 +184,7 @@
   background: var(--surface);
 }
 .lane-name svg { width: 16px; }
-.lane:has(.reservation[aria-pressed=true]) .lane-name { color: var(--accent); background: #132d3d; }
+.lane:has(.reservation[aria-pressed=true]:not(.dragging)) .lane-name { color: var(--accent); background: #132d3d; }
 .lane-track {
   position: relative;
   background:
@@ -213,7 +213,10 @@
   overflow: hidden;
   white-space: nowrap;
 }
-.reservation[data-editable=true] { cursor: grab; touch-action: pan-x; }
+.reservation[data-editable=true] { cursor: grab; touch-action: none; }
+.reservation[data-edge=true] { cursor: ew-resize; }
+.gantt-scroll[data-gesture], .gantt-scroll[data-gesture] .reservation { cursor: ew-resize; }
+.gantt-scroll[data-gesture=move], .gantt-scroll[data-gesture=move] .reservation { cursor: grabbing; }
 .reservation[data-before=true] { border-radius: 0 7px 7px 0; }
 .reservation[data-after=true] { border-radius: 7px 0 0 7px; }
 .reservation.hue-1 { --bar: #b8a6ff; }
@@ -243,7 +246,8 @@
   box-shadow: inset 0 0 0 2px var(--bar), 0 0 12px #0005;
 }
 .reservation.blocking { --bar: var(--negative); background: #492c32; }
-.reservation.dragging { cursor: grabbing; pointer-events: none; z-index: 2; box-shadow: 0 8px 18px #0007; }
+.reservation.dragging { pointer-events: none; z-index: 2; box-shadow: inset 0 0 0 2px var(--bar), 0 8px 18px #0007; }
+.gantt-foot .preview, .drop-target .lane-name { color: var(--accent); }
 .gantt-foot { border-top: 1px solid var(--line); justify-content: flex-start; gap: 20px; }
 .gantt-foot strong { color: var(--text); font-size: 14px; }
 .gantt-foot label { margin-left: auto; }

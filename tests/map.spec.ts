@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  Analytics, Booking, BookingChange, Lane, Recording, Schedule, ScheduleRow, ScheduleSnapshot, SimulationEvent, SimulationFrame,
+  Analytics, Booking, BookingChange, BookingEdit, Lane, Recording, Schedule, ScheduleRow, ScheduleSnapshot, SimulationEvent, SimulationFrame,
 } from '@aeroflow/shared';
 
 async function openMap(page: Page) {
@@ -481,4 +481,204 @@ test('two dispatchers follow the demo from the map to a recorded correction', as
     await context.close();
     await restore(request, [stand]);
   }
+});
+
+test('timeline moves and resizes one visit from exact edges after scrolling, or rolls back', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 1040 });
+  const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+  const initial = await load();
+  const all = initial.day!.bookings;
+  const stand = all.find(b => b.kind === 'stand' && b.resourceId === 'A02' &&
+    b.start > Date.parse(initial.modelTime!) + 3600000)!;
+  const visit = all.filter(b => b.flightId === stand.flightId && b.originalArrival === stand.originalArrival);
+  const fuel = visit.find(b => b.kind === 'fuel')!;
+  const tug = visit.find(b => b.kind === 'tug')!;
+  const expected = new Map(all.map(b => [b.id, { ...b }]));
+  const patches: BookingChange[] = [];
+  page.on('request', r => { if (r.method() === 'PATCH') patches.push(r.postDataJSON()); });
+  await page.goto('/#timeline');
+  const pane = page.getByRole('region', { name: 'Daily bookings' });
+  let version = initial.version;
+
+  async function gesture(
+    b: Booking, zone: 'move' | 'start' | 'end', dx: number, rows = 0,
+    result: 'ok' | 'noop' | 'cancel' | 'conflict' | 'scroll' = 'ok',
+  ) {
+    const bar = card(page, b);
+    await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+    await expect(bar).toBeInViewport({ ratio: 0.99 });
+    const rect = (await bar.boundingBox())!;
+    const tick = (await pane.locator('.time-scale span').first().boundingBox())!.width;
+    const height = (await pane.locator('[data-lane]').first().boundingBox())!.height;
+    const x = rect.x + (zone === 'start' ? 3 : zone === 'end' ? rect.width - 3 : rect.width / 2);
+    const y = rect.y + rect.height / 2;
+    const count = patches.length;
+    await page.mouse.move(x, y);
+    await expect(bar).toHaveCSS('cursor', zone === 'move' ? 'grab' : 'ew-resize');
+    await expect(bar.locator('svg')).toHaveCount(0);
+    await page.mouse.down();
+    if (result === 'scroll') await pane.evaluate((el, delta) => { el.scrollLeft += delta; }, dx * tick);
+    else await page.mouse.move(x + dx * tick, y + rows * height, { steps: 4 });
+    if (result !== 'noop') {
+      await expect(bar).toHaveClass(/dragging/);
+      await expect(page.locator('.gantt-foot')).toContainText('Preview');
+      const box = (await bar.boundingBox())!;
+      const shift = result === 'scroll' || zone === 'end' ? 0 : dx * tick;
+      expect(box.x).toBeCloseTo(rect.x + shift, 0);
+      expect(box.y).toBeCloseTo(rect.y + (zone === 'move' ? rows * height : 0), 0);
+      expect(box.width).toBeCloseTo(rect.width + (zone === 'move' ? 0 : zone === 'start' ? -dx : dx) * tick, 0);
+    }
+    expect(patches).toHaveLength(count);
+    if (result === 'cancel') await page.keyboard.press('Escape');
+    if (result === 'cancel' || result === 'noop') {
+      await page.mouse.up();
+      await expect(bar).not.toHaveClass(/dragging/);
+      await expect(page.locator('.gantt-foot')).not.toContainText('Preview');
+      expect(patches).toHaveLength(count);
+      return;
+    }
+    const response = page.waitForResponse(r => r.request().method() === 'PATCH');
+    await page.mouse.up();
+    expect((await response).status()).toBe(result === 'conflict' ? 409 : 200);
+    const current = expected.get(b.id)!;
+    const edit: BookingEdit = zone === 'move' ? { type: 'move', steps: dx } : { type: 'resize', edge: zone, steps: dx };
+    if (edit.type === 'move' && rows) {
+      const lanes = initial.lanes[b.kind];
+      edit.resourceId = lanes[lanes.indexOf(current.resourceId) + rows];
+    }
+    expect(patches.slice(count)).toEqual([{ bookingId: b.id, version, edit }]);
+    if (result === 'conflict') {
+      await expect(page.getByRole('alert')).toContainText('reserved');
+      expect((await bar.boundingBox())!.x).toBeCloseTo(rect.x, 0);
+    } else {
+      version++;
+      if (edit.type === 'resize') current[edit.edge] += dx * 300000;
+      else {
+        current.resourceId = edit.resourceId ?? current.resourceId;
+        for (const other of b.kind === 'stand' ? visit : [b]) {
+          expected.get(other.id)!.start += dx * 300000;
+          expected.get(other.id)!.end += dx * 300000;
+        }
+      }
+      await expect(page.getByRole('status')).toBeVisible();
+    }
+    await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    const saved = await load();
+    expect(saved.version).toBe(version);
+    expect(new Map(saved.day!.bookings.map(item => [item.id, item]))).toEqual(expected);
+  }
+
+  await gesture(stand, 'move', 1, 0, 'cancel');
+  await gesture(stand, 'start', 1, 0, 'noop');
+  await gesture(stand, 'move', 1, 1, 'conflict');
+  await gesture(stand, 'move', -1, 0, 'scroll');
+  // The hint must not reflow the grid and turn horizontal input into a row change.
+  await page.setViewportSize({ width: 690, height: 1040 });
+  await gesture(stand, 'move', 1);
+  await page.setViewportSize({ width: 1440, height: 1040 });
+  await gesture(stand, 'move', 0, 4);
+  await gesture(stand, 'move', 0, -4);
+  await gesture(stand, 'move', 1, 4);
+  await gesture(stand, 'move', -1, -4);
+  await gesture(stand, 'start', -1, 1);
+  await gesture(stand, 'end', 1);
+  await page.getByRole('button', { name: 'Fuel trucks' }).click();
+  await gesture(fuel, 'end', -1, 0, 'noop');
+  await gesture(fuel, 'start', -1);
+  await gesture(fuel, 'start', 1);
+  await gesture(fuel, 'end', 1);
+  await gesture(fuel, 'end', -1);
+  await page.getByRole('button', { name: 'Tugs' }).click();
+  await gesture(tug, 'start', 1, 0, 'noop');
+  await gesture(tug, 'move', -1);
+  await gesture(tug, 'move', 1);
+  await gesture(tug, 'start', -1);
+  await gesture(tug, 'start', 1);
+  await gesture(tug, 'end', 1);
+  await gesture(tug, 'end', -1);
+  await page.getByRole('button', { name: 'Stands' }).click();
+  await gesture(stand, 'start', 1);
+  await gesture(stand, 'end', -1);
+  expect((await load()).day!.bookings).toEqual(all);
+});
+
+test('timeline keeps the grabbed version when another dispatcher reassigns that booking', async ({ page, request }) => {
+  const initial: Schedule = await (await request.get('/api/schedule')).json();
+  const stand = initial.day!.bookings.find(b => b.kind === 'stand' && b.resourceId === 'A02' &&
+    b.start > Date.parse(initial.modelTime!) + 3600000)!;
+  await page.goto('/#timeline');
+  const bar = card(page, stand);
+  await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+  const box = (await bar.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 32, y);
+  await expect(bar).toHaveClass(/dragging/);
+  try {
+    const data: BookingChange = {
+      bookingId: stand.id, version: initial.version, edit: { type: 'move', resourceId: 'A06', steps: 0 },
+    };
+    expect((await request.patch('/api/schedule', { data })).status()).toBe(200);
+    await expect(page.getByText(`Live · v${initial.version + 1}`)).toBeVisible();
+    const response = page.waitForResponse(r => r.request().method() === 'PATCH');
+    await page.mouse.up();
+    const stale = await response;
+    expect(stale.request().postDataJSON()).toEqual({ ...data, edit: { type: 'move', steps: 1 } });
+    expect(stale.status()).toBe(409);
+    await expect(page.getByRole('alert')).toContainText('schedule changed');
+    await expect(bar).not.toHaveClass(/dragging/);
+    await expect(page.getByLabel('Assigned to')).toHaveValue('A06');
+    const current: Schedule = await (await request.get('/api/schedule')).json();
+    expect(current.day!.bookings).toEqual(initial.day!.bookings.map(b => b.id === stand.id ? { ...b, resourceId: 'A06' } : b));
+  } finally {
+    await restore(request, [stand]);
+  }
+});
+
+test.describe('touch timeline', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('cancels a touch preview and moves a four-minute tug by touch without panning', async ({ page, request }) => {
+    const initial: Schedule = await (await request.get('/api/schedule')).json();
+    const tug = initial.day!.bookings.find(b => b.kind === 'tug' && b.resourceId === 'TUG-A03' &&
+      b.start > Date.parse(initial.modelTime!) + 3600000)!;
+    const patches: BookingChange[] = [];
+    page.on('request', r => { if (r.method() === 'PATCH') patches.push(r.postDataJSON()); });
+    await page.goto('/#timeline');
+    await page.getByRole('button', { name: 'Tugs' }).click();
+    const bar = card(page, tug);
+    await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+    await bar.tap();
+    await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    const pane = page.getByRole('region', { name: 'Daily bookings' });
+    const left = await pane.evaluate(el => el.scrollLeft);
+    const session = await page.context().newCDPSession(page);
+    for (const action of ['cancel', 'left', 'right']) {
+      const box = (await bar.boundingBox())!;
+      const x = box.x + (action === 'cancel' ? 4 : box.width / 2);
+      const y = box.y + box.height / 2;
+      const steps = action === 'right' ? 1 : -1;
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 60 * steps, y }] });
+      await expect(bar).toHaveClass(/dragging/);
+      if (action === 'cancel') {
+        expect((await bar.boundingBox())!.width).toBeCloseTo(box.width + 60, 0);
+        await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        await expect(bar).not.toHaveClass(/dragging/);
+        expect(patches).toHaveLength(0);
+      } else {
+        const version = initial.version + patches.length;
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect(page.getByText(`Live · v${version + 1}`)).toBeVisible();
+        expect(patches.at(-1)).toEqual({ bookingId: tug.id, version, edit: { type: 'move', steps } });
+      }
+      expect(await pane.evaluate(el => el.scrollLeft)).toBe(left);
+    }
+    await session.detach();
+    expect(patches).toHaveLength(2);
+    const final: Schedule = await (await request.get('/api/schedule')).json();
+    expect(final.day!.bookings).toEqual(initial.day!.bookings);
+  });
 });
