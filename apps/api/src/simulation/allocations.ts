@@ -1,5 +1,5 @@
 import type {
-  Airport, Lane, Move, MoveResult, Plan, Schedule, SimulationFrame, Slot,
+  Airport, FlightState, Lane, Move, MoveResult, Plan, Schedule, SimulationFrame, Slot,
 } from '@aeroflow/shared';
 
 // Seconds relative to landing. Both the engine and Gantt use these boundaries.
@@ -31,19 +31,25 @@ export function initialPlan(airport: Airport): Plan {
 
 export function scheduleFor(airport: Airport, frame: SimulationFrame, plan: Plan): Schedule {
   const { cycleSeconds } = airport;
-  const firstArrival = Math.min(...frame.flights.map(f => Date.parse(f.arrivalTime)));
+  // The recurring slots and forecast use the original anchor. A shifted
+  // landing belongs to that same booking, not a new series of rotations.
+  const anchor = (state: FlightState) => state.originalArrival ?? Date.parse(state.arrivalTime);
+  const firstArrival = Math.min(...frame.flights.map(anchor));
   const axis = (delay: number) => Math.floor((firstArrival + delay * 1000) / 600000) * 600000;
   const windows = {
     stand: axis(occupancy.stand.start), fuel: axis(occupancy.fuel.start), tug: axis(occupancy.tug.start),
   };
   const rows = airport.flights.map(f => {
     const state = frame.flights.find(s => s.flightId === f.id)!;
+    const arrival = anchor(state);
     const slot = (kind: Lane): Slot => ({
-      start: (Date.parse(state.arrivalTime) - windows[kind]) / 1000 + occupancy[kind].start,
+      start: (arrival - windows[kind]) / 1000 + occupancy[kind].start,
       duration: occupancy[kind].end - occupancy[kind].start,
     });
     return {
-      flightId: f.id, arrivalTime: state.arrivalTime, departureTime: state.departureTime,
+      flightId: f.id,
+      arrivalTime: state.originalArrival === undefined ? state.arrivalTime : new Date(arrival).toISOString(),
+      departureTime: state.originalArrival === undefined ? state.departureTime : new Date(arrival + starts.takeoff * 1000).toISOString(),
       aircraftId: f.aircraftId, inbound: f.inbound, outbound: f.outbound,
       origin: f.origin, destination: f.destination, assignment: plan.assignments[f.id],
       slots: { stand: slot('stand'), fuel: slot('fuel'), tug: slot('tug') },

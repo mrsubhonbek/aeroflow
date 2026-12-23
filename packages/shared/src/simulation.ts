@@ -50,6 +50,8 @@ export type Phase = 'landing' | 'taxiIn' | 'servicing' | 'boarding'
 
 export interface FlightState {
   flightId: string;
+  // Booking identity (UTC ms) when the executed times differ from the cycle.
+  originalArrival?: number;
   arrivalTime: string;
   departureTime: string;
   phase: Phase;
@@ -66,7 +68,8 @@ export interface ResourceState {
 
 export interface SimulationFrame {
   // Absent on frames persisted before allocation editing was introduced.
-  plan?: Plan;
+  // assignments describes the visits in this frame, not future repetitions.
+  plan?: Plan & { baseAssignments?: Plan['assignments'] };
   sequence: number;
   modelTime: string;
   flights: FlightState[];

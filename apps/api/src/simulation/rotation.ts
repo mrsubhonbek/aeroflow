@@ -28,6 +28,32 @@ export function rotationTiming(plan: Plan, rotation: Pick<Booking, 'flightId' | 
   return { stand, fuel, tug, fueling, towing, phases };
 }
 
+// During a gap retain the last landed visit (airborne), not the next one.
+// A moved stand replaces its nominal occurrence; its actual landing may
+// precede the anchor or fall in another cycle or UTC day.
+export function rotationsAt(airport: Airport, plan: Plan, time: number) {
+  const landed = new Map<string, Booking>();
+  for (const stand of Object.values(plan.bookingOverrides ?? {})) {
+    if (stand.kind !== 'stand' || stand.start - approach > time) continue;
+    const last = landed.get(stand.flightId);
+    if (!last || stand.start > last.start) landed.set(stand.flightId, stand);
+  }
+  const epoch = Date.parse(airport.startTime);
+  const cycle = airport.cycleSeconds * 1000;
+  return airport.flights.map(flight => {
+    const flightId = flight.id;
+    const anchor = epoch + flight.arrivalOffsetSeconds * 1000;
+    let originalArrival = anchor + Math.floor((time - anchor) / cycle) * cycle;
+    // Find the latest unshifted landing. Only sparse overrides can be skipped.
+    while (bookingFor(plan, { flightId, originalArrival }, 'stand').start - approach !== originalArrival) {
+      originalArrival -= cycle;
+    }
+    const edited = landed.get(flightId);
+    const rotation = edited && edited.start - approach > originalArrival ? edited : { flightId, originalArrival };
+    return rotationTiming(plan, rotation);
+  });
+}
+
 export function blockedBy(booking: Booking, message: string): Conflict {
   return { code: 'overlap', message, blockingFlightId: booking.flightId, blockingBookingId: booking.id };
 }

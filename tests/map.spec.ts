@@ -128,7 +128,7 @@ async function restore(request: APIRequestContext, bookings: Booking[]) {
 }
 
 // Keep writers in this file: the real simulation and plan are shared across tests.
-test('a conflicting drop leaves the schedule intact; a corrected drop updates only the selected visit', async ({ page, request }) => {
+test('a conflicting drop leaves the schedule intact; a corrected drop updates only the selected visit on the map', async ({ page, request }) => {
   const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
   const initial = await load();
   await page.goto('/#schedule');
@@ -188,6 +188,20 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates on
     await expect(assignment('fuel', truck)).toBeVisible();
     expect((await load()).day!.bookings).toEqual(changed.day!.bookings.map(b =>
       b.id === truckBooking.id ? { ...b, resourceId: truck } : b));
+    const { events, airport } = await openMap(page);
+    await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version + 2);
+    const frame = events.at(-1)!;
+    const position = airport.stands.find(s => s.id === free)!.position;
+    expect(frame.plan!.assignments[parked]).toMatchObject({ stand: free, fuel: truck, routeId: `R-${free}` });
+    expect(frame.flights.find(f => f.flightId === parked)!.position).toEqual(position);
+    expect(frame.stands.find(s => s.standId === free)!.occupiedBy).toBe(parked);
+    expect(frame.resources.find(r => r.resourceId === truck)).toMatchObject({
+      flightId: parked, status: 'working', position: { x: position.x + 25, y: position.y },
+    });
+    await page.getByRole('button', { name: new RegExp(`${row.inbound}|${row.outbound}`) }).click();
+    const details = page.getByRole('region', { name: 'Flight details' });
+    await expect(details.getByText(free, { exact: true })).toBeVisible();
+    await expect(details).toContainText(`${position.x}, ${position.y}`);
   } finally {
     await restore(request, [truckBooking, stand]);
   }
@@ -330,11 +344,12 @@ test('recorded dispatches, utilization and playback stay independent of the live
   const readPlan = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
   const initial = await readPlan();
   await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version);
-  const origin = initial.rows.find(r => r.flightId === flight.id)!.assignment.stand;
+  const stand = currentBooking(initial, initial.rows.find(r => r.flightId === flight.id)!, 'stand');
+  const origin = stand.resourceId;
   const index = airport.stands.findIndex(s => s.id === origin);
   const target = airport.stands[(index + 4) % airport.stands.length];
-  const move = (stand: string, version: number) => request.patch('/api/schedule', {
-    data: { flightId: flight.id, kind: 'stand', target: stand, version },
+  const move = (resourceId: string, version: number) => request.patch('/api/schedule', {
+    data: { bookingId: stand.id, version, edit: { type: 'move', steps: 0, resourceId } },
   });
   const context = await browser.newContext({ baseURL });
   const replay = await context.newPage();
@@ -348,8 +363,11 @@ test('recorded dispatches, utilization and playback stay independent of the live
     await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version + 1);
     const changed = events.find(e => e.plan?.version === initial.version + 1)!;
     const before = changed.sequence - 1;
-    // The engine still executes the legacy assignment. Keep the live map
-    // coordinate checks here until individual visits drive the engine.
+    expect(changed.plan!.assignments[flight.id].stand).toBe(target.id);
+    expect(changed.plan!.bookingOverrides![stand.id].resourceId).toBe(target.id);
+    expect(changed.stands.find(s => s.standId === target.id)!.occupiedBy).toBe(flight.id);
+    expect(changed.flights.find(f => f.flightId === flight.id)!.position).toEqual(target.position);
+    expect((await readPlan()).rows.find(r => r.flightId === flight.id)!.assignment.stand).toBe(origin);
     await page.getByRole('button', { name: new RegExp(`${flight.inbound}|${flight.outbound}`) }).click();
     const liveDetails = page.getByRole('region', { name: 'Flight details' });
     await expect(liveDetails).toContainText(flight.aircraftId);
@@ -364,7 +382,7 @@ test('recorded dispatches, utilization and playback stay independent of the live
     const recording: Recording = await (await recordingResponse).json();
     expect(recording.actions.slice(-3)).toMatchObject([
       { version: initial.version, rejection: 'overlap' },
-      { afterSequence: before, version: initial.version + 1, rejection: null, move: { target: target.id } },
+      { afterSequence: before, version: initial.version + 1, rejection: null, move: { bookingId: stand.id, target: target.id } },
       { version: initial.version + 1, rejection: 'stale' },
     ]);
     await expect(replay.getByRole('button', { name: 'Fit airport' })).toBeVisible();
@@ -415,10 +433,7 @@ test('recorded dispatches, utilization and playback stay independent of the live
     expect(writes).toEqual([]);
   } finally {
     await context.close();
-    const current = await readPlan();
-    if (current.rows.find(r => r.flightId === flight.id)!.assignment.stand !== origin) {
-      expect((await move(origin, current.version)).status()).toBe(200);
-    }
+    await restore(request, [stand]);
   }
 });
 
