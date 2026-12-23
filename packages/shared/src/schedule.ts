@@ -6,7 +6,33 @@ export type Assignment = Record<Lane, string> & { routeId: string };
 export interface Plan {
   version: number;
   assignments: Record<string, Assignment>;
+  // Sparse exceptions keyed by booking ID. Legacy plans only have assignments.
+  bookingOverrides?: Record<string, Booking>;
 }
+
+// UTC epoch milliseconds. The original arrival identifies the rotation even
+// after its half-open [start, end) reservation moves across midnight.
+export interface Booking {
+  id: string;
+  flightId: string;
+  originalArrival: number;
+  kind: Lane;
+  resourceId: string;
+  start: number;
+  end: number;
+}
+
+export interface BookingDay {
+  start: number;
+  end: number;
+  stepMs: number;
+  intervalCount: number;
+  bookings: Booking[];
+}
+
+export type BookingEdit =
+  | { type: 'move'; steps: number; resourceId?: string }
+  | { type: 'resize'; edge: 'start' | 'end'; steps: number };
 
 export interface Move {
   flightId: string;

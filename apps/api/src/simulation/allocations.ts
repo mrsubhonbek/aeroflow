@@ -1,5 +1,5 @@
 import type {
-  Airport, Move, MoveResult, Plan, Schedule, SimulationFrame, Slot,
+  Airport, Lane, Move, MoveResult, Plan, Schedule, SimulationFrame, Slot,
 } from '@aeroflow/shared';
 
 // Seconds relative to landing. Both the engine and Gantt use these boundaries.
@@ -8,6 +8,13 @@ export const starts = {
   pushback: 2280, taxiOut: 2400, takeoff: 2880, airborne: 3000,
 };
 export const travel = 60;
+
+// Base occupancy in seconds from landing, including vehicle travel both ways.
+export const occupancy = {
+  stand: { start: starts.servicing, end: starts.taxiOut },
+  fuel: { start: starts.servicing - travel, end: starts.boarding + travel },
+  tug: { start: starts.pushback - travel, end: starts.taxiOut + travel },
+};
 
 export function initialPlan(airport: Airport): Plan {
   const assignments: Plan['assignments'] = {};
@@ -27,23 +34,19 @@ export function scheduleFor(airport: Airport, frame: SimulationFrame, plan: Plan
   const firstArrival = Math.min(...frame.flights.map(f => Date.parse(f.arrivalTime)));
   const axis = (delay: number) => Math.floor((firstArrival + delay * 1000) / 600000) * 600000;
   const windows = {
-    stand: axis(starts.servicing), fuel: axis(starts.servicing - travel), tug: axis(starts.pushback - travel),
+    stand: axis(occupancy.stand.start), fuel: axis(occupancy.fuel.start), tug: axis(occupancy.tug.start),
   };
   const rows = airport.flights.map(f => {
     const state = frame.flights.find(s => s.flightId === f.id)!;
-    const slot = (window: number, begin: number, end: number): Slot => ({
-      start: (Date.parse(state.arrivalTime) - window) / 1000 + begin,
-      duration: end - begin,
+    const slot = (kind: Lane): Slot => ({
+      start: (Date.parse(state.arrivalTime) - windows[kind]) / 1000 + occupancy[kind].start,
+      duration: occupancy[kind].end - occupancy[kind].start,
     });
     return {
       flightId: f.id, arrivalTime: state.arrivalTime, departureTime: state.departureTime,
       aircraftId: f.aircraftId, inbound: f.inbound, outbound: f.outbound,
       origin: f.origin, destination: f.destination, assignment: plan.assignments[f.id],
-      slots: {
-        stand: slot(windows.stand, starts.servicing, starts.taxiOut),
-        fuel: slot(windows.fuel, starts.servicing - travel, starts.boarding + travel),
-        tug: slot(windows.tug, starts.pushback - travel, starts.taxiOut + travel),
-      },
+      slots: { stand: slot('stand'), fuel: slot('fuel'), tug: slot('tug') },
     };
   });
   return {
@@ -100,6 +103,7 @@ export function applyMove(airport: Airport, plan: Plan, { flightId, kind, target
     assignment.routeId = airport.flights.find(f => f.standId === target)!.routeId;
   }
   return {
+    ...plan,
     version: plan.version + 1,
     assignments: { ...plan.assignments, [flightId]: assignment },
   };
