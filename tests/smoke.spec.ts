@@ -1,4 +1,40 @@
 import { expect, test } from '@playwright/test';
+import type { SimulationEvent } from '@aeroflow/shared';
+
+test('airside summary matches the simulation frame, including stand occupants and vehicle activity', async ({ page }) => {
+  const events: SimulationEvent[] = [];
+  page.on('websocket', socket => {
+    if (socket.url().endsWith('/ws/simulation')) {
+      socket.on('framereceived', ({ payload }) => events.push(JSON.parse(payload.toString())));
+    }
+  });
+  await page.goto('/');
+  const summary = page.getByRole('region', { name: 'Airside activity' });
+  await expect(summary.getByText('Live')).toBeVisible();
+  const snapshot = events[0];
+  if (snapshot.type !== 'snapshot') throw new Error('Missing airport snapshot');
+  const { airport } = snapshot;
+  const read = async () => summary.evaluate(node => ({
+    stamp: node.querySelector('.model-stamp')!.textContent!,
+    metrics: Array.from(node.querySelectorAll('.metrics dd'), el => el.textContent),
+    stands: Array.from(node.querySelectorAll('.stand-strip dd'), el => el.textContent),
+  }));
+  const first = await read();
+  await expect.poll(async () => (await read()).stamp).not.toBe(first.stamp);
+  const current = await read();
+  const frame = events.find(e => current.stamp.includes(e.modelTime.slice(0, 19).replace('T', ' ')))!;
+  const active = frame.resources.filter(r => r.flightId !== null);
+  const fuel = active.filter(r => r.resourceId.startsWith('FUEL-')).length;
+  expect(current.metrics).toEqual([
+    `${frame.flights.filter(f => f.phase !== 'airborne').length} / 8`,
+    `${frame.stands.filter(s => s.occupiedBy).length} / 8`,
+    `${fuel} / 8`, `${active.length - fuel} / 8`,
+  ]);
+  expect(current.stands).toEqual(frame.stands.map(s => {
+    const rotation = airport.flights.find(f => f.id === s.occupiedBy);
+    return rotation ? `${rotation.inbound} / ${rotation.outbound}` : 'Available';
+  }));
+});
 
 test('reports healthy services through the public endpoint', async ({ request }) => {
   const response = await request.get('/api/health');

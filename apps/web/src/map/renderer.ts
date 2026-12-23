@@ -1,4 +1,4 @@
-import { Container, Graphics, WebGLRenderer } from 'pixi.js';
+import { Container, Graphics, Rectangle, Sprite, WebGLRenderer, type Texture } from 'pixi.js';
 import type { Airport, Flight, FlightState, Point, SimulationFrame } from '@aeroflow/shared';
 import { airfield, label } from './airfield';
 import { mix, positionAt, project, type View } from './geometry';
@@ -19,15 +19,25 @@ export function flightNumber(flight: Flight, state: FlightState) {
   return ['landing', 'taxiIn', 'servicing'].includes(state.phase) ? flight.inbound : flight.outbound;
 }
 
-function aircraft(stage: Container) {
+// Smooth the rotating silhouette once, not the entire WebGL surface on every frame.
+function aircraftTexture(renderer: WebGLRenderer) {
+  const shape = new Graphics()
+    .poly([0, -16, 2, -14, 2.5, -6, 14, 2, 14, 5, 2, 2, 1.5, 10, 6, 13,
+      6, 15, 0, 13, -6, 15, -6, 13, -1.5, 10, -2, 2, -14, 5, -14, 2, -2.5, -6, -2, -14])
+    .fill(0xffffff).stroke({ width: 1.2, color: 0x081525, join: 'round' });
+  const texture = renderer.generateTexture({
+    target: shape, frame: new Rectangle(-18, -18, 36, 36), resolution: 2, antialias: true,
+  });
+  shape.destroy();
+  return texture;
+}
+
+function aircraft(stage: Container, texture: Texture) {
   const marker = stage.addChild(new Container());
   const halo = marker.addChild(new Graphics())
     .circle(0, 0, 24).fill({ color: 0x36dbff, alpha: 0.16 })
     .circle(0, 0, 20).stroke({ width: 1.5, color: 0x67e6ff });
-  const icon = marker.addChild(new Graphics())
-    .poly([0, -16, 2, -14, 2.5, -6, 14, 2, 14, 5, 2, 2, 1.5, 10, 6, 13,
-      6, 15, 0, 13, -6, 15, -6, 13, -1.5, 10, -2, 2, -14, 5, -14, 2, -2.5, -6, -2, -14])
-    .fill(0xffffff).stroke({ width: 1.2, color: 0x081525, join: 'round' });
+  const icon = marker.addChild(new Sprite({ texture, anchor: 0.5 }));
   const tag = marker.addChild(new Graphics()).roundRect(-26, -10, 52, 20, 5).fill(0xffffff);
   const callsign = label(marker, '', 0, 0, 12, 0xffffff);
   return { marker, halo, icon, tag, callsign };
@@ -37,14 +47,15 @@ export async function createRenderer(canvas: HTMLCanvasElement, airport: Airport
   const renderer = new WebGLRenderer();
   await renderer.init({
     canvas, background: 0x0d1d2c, resolution: Math.min(devicePixelRatio, 2),
-    antialias: devicePixelRatio < 2, width: canvas.clientWidth, height: canvas.clientHeight,
+    antialias: false, width: canvas.clientWidth, height: canvas.clientHeight,
   });
   const stage = new Container();
   const ground = stage.addChild(airfield(airport));
   const vehicles = airport.resources.map(() => stage.addChild(new Graphics())
     .roundRect(-5, -3, 10, 6, 1).fill(0xffbf6a).stroke({ color: 0x172437, width: 1 })
     .rect(1, -3, 1, 6).fill(0x714925));
-  const planes = airport.flights.map(flight => ({ flight, ...aircraft(stage) }));
+  const texture = aircraftTexture(renderer);
+  const planes = airport.flights.map(flight => ({ flight, ...aircraft(stage, texture) }));
 
   function placeLabels(size: number, view: View) {
     const visible = planes.filter(p => p.marker.visible);
@@ -143,6 +154,7 @@ export async function createRenderer(canvas: HTMLCanvasElement, airport: Airport
     draw, pick,
     destroy() {
       stage.destroy({ children: true, context: true });
+      texture.destroy(true);
       renderer.destroy();
     },
   };

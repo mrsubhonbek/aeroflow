@@ -1,18 +1,8 @@
-.planning { padding-block: 32px; }
-.planning-heading { margin-bottom: 22px; }
+.planning-heading { margin-bottom: 20px; flex-wrap: wrap; }
 .planning p, .gantt-foot { color: var(--muted); font-size: 13px; }
 .planning-heading p { margin-top: 6px; }
-.sync-state { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-weight: 550; }
+.sync-state { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-weight: 550; white-space: nowrap; }
 .sync-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.planning-heading a {
-  border: 1px solid #335c73;
-  background: #122938;
-  color: var(--accent);
-  font-weight: 560;
-  border-radius: 10px;
-  padding: 10px 15px;
-}
-.planning-heading a:hover { background: #183c51; }
 .planning svg { width: 17px; height: 17px; }
 .planning-panel {
   border-radius: var(--radius);
@@ -71,6 +61,7 @@
 .flight-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .flight-row { position: absolute; width: 100%; font-size: 13px; color: #ccdaea; }
 .flight-row:hover { background: #162234; }
+.flight-row:focus-within { background: #162234; }
 .flight-row strong { color: var(--text); font-size: 14px; font-weight: 620; }
 .flight-row span { display: block; color: var(--muted); margin-top: 2px; font-size: 12px; }
 .flight-row a { width: fit-content; gap: 5px; font-weight: 550; }
@@ -148,6 +139,7 @@
   z-index: 3;
 }
 .lane-name svg { width: 16px; }
+.lane:has(.reservation[aria-pressed=true]) .lane-name { color: var(--accent); background: #132d3d; }
 .lane-track {
   position: relative;
   background: linear-gradient(90deg, #29394e 1px, transparent 1px) 0 0 / 12.5% 100%;
@@ -221,9 +213,7 @@
   .gantt-foot { gap: 12px; flex-wrap: wrap; }
 }
 @media (max-width: 600px) {
-  .planning { padding-block: 20px; }
   .planning-heading { flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-  .planning-heading a { padding: 8px 12px; font-size: 13px; }
   .gantt-foot label { width: 100%; margin-left: 0; justify-content: space-between; }
   .planning p { font-size: 12px; }
   .lane-picker { width: 100%; justify-content: space-between; }

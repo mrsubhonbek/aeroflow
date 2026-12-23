@@ -139,12 +139,15 @@ export default function Replay() {
       <div className="row history-title">
         <div>
           <h1>Event Replay</h1>
-          {data && <p>{data.lastSequence + 1} recorded frames · {data.airport.stepSeconds}s per step · {data.actions.length} dispatch actions</p>}
+          {data && <p>
+            {data.lastSequence + 1} recorded {data.lastSequence ? 'frames' : 'frame'} · {data.airport.stepSeconds}s per step
+            {' · '}{data.actions.length} dispatch {data.actions.length === 1 ? 'action' : 'actions'}
+          </p>}
         </div>
         <span className="recorded"><History size={16} />Read-only</span>
       </div>
       {failed ? <div role="alert">Recording unavailable. <button onClick={refresh}>Retry</button></div>
-        : data ? <Player recording={data} /> : <p>Loading recording…</p>}
+        : data ? <Player recording={data} /> : <p className="waiting">Loading recording…</p>}
     </main>
   );
 }

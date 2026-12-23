@@ -1,7 +1,6 @@
-.live-map { padding-block: 28px 40px; }
-.map-heading { justify-content: flex-start; gap: 20px; margin-bottom: 20px; }
-.model-time { margin-left: auto; display: flex; align-items: center; gap: 8px; font-weight: 550; }
-.model-time span { font-size: 13px; font-weight: 450; color: var(--muted); margin-right: 4px; }
+.map-heading { margin-bottom: 20px; flex-wrap: wrap; }
+.map-title, .model-time { display: flex; align-items: center; gap: 18px; }
+.model-time { gap: 6px; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .model-time svg, .flight-panel svg { color: var(--accent); }
 .map-panel, .flight-panel {
   border: 1px solid var(--line);
@@ -19,17 +18,17 @@
 .map-message { display: grid; place-items: center; padding: 20px; color: var(--muted); }
 .map-area .map-message { position: absolute; inset: 0; }
 .map-tools {
+  display: flex;
   position: absolute;
-  right: 16px;
-  top: 50%;
-  transform: translateY(-50%);
+  right: 12px;
+  bottom: 8px;
   box-shadow: 0 5px 16px #08101b87;
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid #35485d;
 }
-.map-tools button { border: 0; border-radius: 0; padding: 11px; background: #101d2e; }
-.map-tools button + button { border-top: 1px solid #35485d; }
+.map-tools button { border: 0; border-radius: 0; padding: 8px 11px; background: #101d2e; }
+.map-tools button + button { border-left: 1px solid #35485d; }
 .map-tools button:hover { color: var(--accent); background: #253950; }
 .map-tools button:disabled { opacity: 1; color: #78889a; }
 .map-tools button:focus-visible { outline-offset: -3px; }
@@ -86,13 +85,10 @@
   .map-area { height: 360px; }
 }
 @media (max-width: 680px) {
-  .live-map { padding-top: 20px; }
   .map-heading { gap: 12px; margin-bottom: 16px; }
   .model-time { font-size: 12px; gap: 5px; }
-  .model-time span { display: none; }
   .map-area { height: clamp(264px, 70vw, 330px); }
-  .map-tools { top: auto; bottom: 9px; transform: none; right: 9px; display: flex; }
-  .map-tools button + button { border-left: 1px solid #35485d; border-top: 0; }
+  .map-tools button { padding: 11px; }
   .map-key { padding: 12px; gap: 12px; font-size: 11px; }
   .map-key span { gap: 5px; }
   .flight-panel { margin-top: 12px; }

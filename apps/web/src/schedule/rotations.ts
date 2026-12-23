@@ -77,8 +77,16 @@ export function buildIndex(schedule: Schedule) {
   });
 }
 
+const months: Record<string, string> = {
+  JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06',
+  JUL: '07', AUG: '08', SEP: '09', SEPT: '09', OCT: '10', NOV: '11', DEC: '12',
+};
+
 export function findRotations(records: ReturnType<typeof buildIndex>, query: Query) {
-  const terms = query.search.toUpperCase().split(/\s+/).filter(Boolean);
+  // Match a displayed UTC date as one ISO term, not three unrelated fields.
+  const search = query.search.toUpperCase().replace(/\b(\d{2})\s+([A-Z]{3,4})\s+(\d{4})\b/g,
+    (text, day, month, year) => months[month] ? `${year}-${months[month]}-${day}` : text);
+  const terms = search.split(/\s+/).filter(Boolean);
   const matches: number[] = [];
   for (let i = 0; i < records.length; i++) {
     const record = records[i];

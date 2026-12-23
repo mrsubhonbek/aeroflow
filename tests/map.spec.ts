@@ -2,13 +2,15 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Analytics, Move, Recording, Schedule, ScheduleSnapshot, SimulationEvent, SimulationFrame } from '@aeroflow/shared';
 
 async function openMap(page: Page) {
+  await page.goto('/');
+  // Observe only the map's own socket, not the preceding Overview feed.
+  await expect(page.getByText('Live', { exact: true })).toBeVisible();
   const events: SimulationEvent[] = [];
   page.on('websocket', socket => {
     if (socket.url().endsWith('/ws/simulation')) {
       socket.on('framereceived', ({ payload }) => events.push(JSON.parse(payload.toString())));
     }
   });
-  await page.goto('/');
   await page.getByRole('link', { name: 'Live Map' }).click();
   await expect(page.getByRole('status')).toHaveText('Live');
   await expect(page.getByRole('button', { name: 'Fit airport' })).toBeVisible();
@@ -381,6 +383,63 @@ test('recorded dispatches, utilization and playback stay independent of the live
     const current = await readPlan();
     if (current.rows.find(r => r.flightId === flight.id)!.assignment.stand !== origin) {
       expect((await move(origin, current.version)).status()).toBe(200);
+    }
+  }
+});
+
+test('two dispatchers follow the demo from the map to a recorded correction', async ({
+  page, browser, baseURL, request,
+}) => {
+  const context = await browser.newContext({ baseURL });
+  const peer = await context.newPage();
+  const readPlan = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+  const initial = await readPlan();
+  try {
+    await Promise.all([page.goto('/'), peer.goto('/#schedule')]);
+    await page.getByRole('link', { name: 'Explore airfield' }).click();
+    await expect(page.getByRole('button', { name: 'Fit airport' })).toBeVisible();
+    await page.getByRole('link', { name: 'Flight Schedule' }).click();
+    for (const client of [page, peer]) {
+      await client.getByRole('searchbox').fill('BA284');
+      await expect(client.getByRole('link', { name: 'BA284 stand: A01' })).toBeVisible();
+    }
+    await page.getByRole('link', { name: 'BA284 stand: A01' }).click();
+    const bar = page.getByRole('button', { name: 'BA284 / BA285 on A01' }).first();
+    await bar.dragTo(page.locator('[data-lane=A02]'));
+    for (const client of [page, peer]) await expect(client.getByRole('alert')).toContainText('A02 is reserved');
+    await bar.dragTo(page.locator('[data-lane=A05]'));
+    await expect(page.getByRole('status')).toContainText('to A05');
+    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
+    await expect(peer.getByRole('alert')).toHaveCount(0);
+    await page.getByRole('link', { name: 'Analytics' }).click();
+    const decisions = page.getByRole('region', { name: 'Dispatch decisions' });
+    await expect(decisions).toContainText(/Resource overlap [1-9]/);
+    await expect(decisions).toContainText(/Accepted [1-9]/);
+    const response = page.waitForResponse('**/api/replay');
+    await page.getByRole('link', { name: 'Review dispatch history' }).click();
+    const recording: Recording = await (await response).json();
+    const correction = recording.actions.at(-1)!;
+    expect(correction).toMatchObject({ move: { target: 'A05' }, rejection: null, version: initial.version + 1 });
+    const slider = page.getByRole('slider');
+    await slider.press('End');
+    if (correction.afterSequence < recording.lastSequence) {
+      await page.getByRole('button', { name: 'Previous dispatch' }).click();
+    }
+    const log = page.getByRole('region', { name: 'Dispatch log' });
+    await expect(log).toContainText('BA284 / BA285 → A05');
+    await expect(log).toContainText(`Accepted · v${correction.version}`);
+    await slider.press('Home');
+    await expect(log).toContainText('Frame plan v0');
+    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
+    expect((await readPlan()).version).toBe(correction.version);
+  } finally {
+    await context.close();
+    const current = await readPlan();
+    if (current.version === initial.version + 1) {
+      const restore = await request.patch('/api/schedule', {
+        data: { flightId: 'F01', kind: 'stand', target: 'A01', version: current.version },
+      });
+      expect(restore.status()).toBe(200);
     }
   }
 });

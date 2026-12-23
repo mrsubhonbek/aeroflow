@@ -9,6 +9,7 @@ import { readHealth, summary, type Snapshot } from './health';
 import '@fontsource-variable/inter/wght.css';
 import './styles.css';
 import { Planning } from './schedule/Planning';
+import { Operations } from './Operations';
 
 const LiveMap = lazy(() => import('./map/LiveMap'));
 const Analytics = lazy(() => import('./history/Analytics'));
@@ -17,7 +18,7 @@ const Replay = lazy(() => import('./history/Replay'));
 const services = [
   { id: 'api', name: 'Operations API', icon: Server, check: 'GET /api/health', detail: 'Browser round trip, including dependency checks.' },
   { id: 'postgres', name: 'PostgreSQL', icon: Database, check: 'SELECT 1', detail: 'Database query from the operations API.' },
-  { id: 'redis', name: 'Redis', icon: Layers3, check: 'PING', detail: 'Cache connectivity from the operations API.' },
+  { id: 'redis', name: 'Redis', icon: Layers3, check: 'PING', detail: 'Connectivity to the schedule message broker.' },
 ] as const;
 
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: 'UTC' });
@@ -66,7 +67,10 @@ function App() {
   }
 
   useEffect(() => {
-    const navigate = () => setHash(location.hash);
+    const navigate = () => {
+      setHash(location.hash);
+      window.scrollTo(0, 0);
+    };
     window.addEventListener('hashchange', navigate);
     void refresh();
     return () => window.removeEventListener('hashchange', navigate);
@@ -97,13 +101,13 @@ function App() {
         </div>
       </header>
       {planning ? <Planning timeline={hash === '#timeline'} /> : screen ? (
-        <Suspense fallback={<main className="wrap">Loading…</main>}>{screen}</Suspense>
+        <Suspense fallback={<main className="wrap"><p className="waiting">Loading…</p></main>}>{screen}</Suspense>
       ) : <main className="wrap">
         <div className="row title">
           <h1>{details ? 'System status' : 'Operations overview'}</h1>
           <span role="status" className={`summary ${status.tone}`}>{status.label}</span>
         </div>
-        {!details && <AirportClock />}
+        {!details && <><AirportClock /><Operations /></>}
         <section aria-label="Services">
           <div className="row section-heading">
             <h2>{details ? 'Connection checks' : 'Service health'}</h2>

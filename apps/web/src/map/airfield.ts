@@ -53,13 +53,13 @@ export function airfield(airport: Airport) {
   for (let y = top - 1600; y <= bottom + 1600; y += 100) {
     g.moveTo(left - 1600, y).lineTo(right + 1600, y);
   }
-  g.stroke({ width: 1.8, color: 0x1b3043 });
+  g.stroke({ pixelLine: true, color: 0x1b3043 });
   for (let x = left - 400; x <= right + 400; x += 400) {
     for (let y = top - 400; y <= bottom + 400; y += 400) {
       g.moveTo(x - 9, y).lineTo(x + 9, y).moveTo(x, y - 9).lineTo(x, y + 9);
     }
   }
-  g.stroke({ width: 2, color: 0x36536b });
+  g.stroke({ pixelLine: true, color: 0x36536b });
 
   const xs = airport.stands.map(s => s.position.x);
   const apron = Math.min(...xs) - 100;
@@ -70,7 +70,7 @@ export function airfield(airport: Airport) {
   for (const { position: { x, y }, id } of airport.stands) {
     g.roundRect(x - 88, y - 82, 176, 163, 9).fill(0x293e54).stroke({ width: 2, color: 0x4c637b })
       .moveTo(x - 66, y - 49).lineTo(x - 66, y + 48).lineTo(x + 66, y + 48).lineTo(x + 66, y - 49)
-      .stroke({ color: 0x8296aa, width: 2 });
+      .stroke({ color: 0x8296aa, pixelLine: true });
     g.rect(x - 36, y + 89, 72, 36).fill(0x112237);
     label(ground, id, x, y + 107, 26, 0xceddec);
     g.rect(x - 95, y + 140, 190, 68).fill(0x314964)

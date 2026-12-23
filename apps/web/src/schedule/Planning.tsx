@@ -99,7 +99,7 @@ export function Planning({ timeline }: { timeline: boolean }) {
         <div>
           <h1>{timeline ? 'Resource Timeline' : 'Flight Schedule'}</h1>
           {schedule && <p>{timeline
-            ? `${schedule.rows.length} rotations · ${schedule.cycleSeconds / 60}-minute repeating cycle`
+            ? `Gantt · ${schedule.rows.length} rotations · Repeats every ${schedule.cycleSeconds / 60} min`
             : `${total.toLocaleString('en-US')} rotations · ${schedule.rows.length} operational`} · UTC
             <span className={`sync-state ${connected ? 'good' : 'bad'}`}>
               {connected ? `Live · v${schedule.version}` : 'Reconnecting…'}
@@ -107,15 +107,15 @@ export function Planning({ timeline }: { timeline: boolean }) {
           </p>}
         </div>
         {timeline
-          ? <a href="#schedule"><CalendarDays />Flight Schedule</a>
-          : <a href="#timeline"><ChartGantt />Resource Timeline</a>}
+          ? <a className="page-action" href="#schedule"><CalendarDays />Flight Schedule</a>
+          : <a className="page-action" href="#timeline"><ChartGantt />Resource Timeline</a>}
       </div>
       {notice && (
         <div role={notice.error ? 'alert' : 'status'} className={`plan-notice ${notice.error ? 'bad' : 'good'}`}>
           {notice.error ? <CircleAlert /> : <CircleCheck />}{notice.message}
         </div>
       )}
-      {!schedule && <p>Connecting to the live schedule…</p>}
+      {!schedule && <p className="waiting">Connecting to the live schedule…</p>}
       {schedule && (timeline
         ? <Timeline schedule={schedule} kind={kind} selected={selected} choose={choose}
             move={move} saving={saving} connected={connected} blocker={notice?.kind === kind ? notice.blocker : undefined} />

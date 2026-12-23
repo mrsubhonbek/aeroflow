@@ -1,4 +1,4 @@
-import { Fuel, RefreshCw, SquareParking, Truck } from 'lucide-react';
+import { ArrowRight, Fuel, RefreshCw, SquareParking, Truck } from 'lucide-react';
 import type { Analytics as Report, Utilization } from '@aeroflow/shared';
 import { timestamp, useHistory } from './useHistory';
 import './history.css';
@@ -37,7 +37,7 @@ function Decisions({ report }: { report: Report }) {
     <section className="history-panel decisions" aria-label="Dispatch decisions">
       <div className="row">
         <h2>Dispatch decisions</h2>
-        <span>{total} attempts · {overlap + stale} rejected</span>
+        <span>{total} {total === 1 ? 'attempt' : 'attempts'} · {overlap + stale} rejected</span>
       </div>
       <div className="meter" aria-hidden="true">
         <div className="accepted" style={{ flex: accepted }} />
@@ -48,6 +48,7 @@ function Decisions({ report }: { report: Report }) {
         <span className="accepted">Accepted <strong>{accepted}</strong></span>
         <span className="overlap">Resource overlap <strong>{overlap}</strong></span>
         <span className="stale">Stale version <strong>{stale}</strong></span>
+        <a className="link" href="#replay">Review dispatch history <ArrowRight /></a>
       </div>
     </section>
   );
@@ -64,6 +65,7 @@ export default function Analytics() {
         </div>
         <button disabled={loading} onClick={refresh}><RefreshCw />{loading ? 'Loading…' : 'Refresh'}</button>
       </div>
+      {loading && !data && <p className="waiting">Loading recorded activity…</p>}
       {failed && <p role="alert">Could not load the latest report. Try refreshing.</p>}
       {data && <>
         <Decisions report={data} />
@@ -75,7 +77,7 @@ export default function Analytics() {
           <UtilizationChart title="Stands" rows={data.stands} icon={SquareParking} tone="stand-chart" />
           <UtilizationChart title="Fuel trucks" rows={data.fuel} icon={Fuel} tone="fuel-chart" />
           <UtilizationChart title="Tugs" rows={data.tugs} icon={Truck} tone="tug-chart" />
-        </div> : <p>No completed intervals yet. Refresh after the next simulation step.</p>}
+        </div> : <p className="waiting">No completed intervals yet. Refresh after the next simulation step.</p>}
         <p className="history-note">Group percentages average all units. Busy time includes stand occupancy or vehicle work and travel. Rejected moves do not change assignments.</p>
       </>}
     </main>

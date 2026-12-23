@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Clock3, Maximize, Minus, Navigation2, Plane, PlaneLanding, PlaneTakeoff, Plus } from 'lucide-react';
-import type { Phase, Point, SimulationEvent } from '@aeroflow/shared';
+import { CalendarDays, Clock3, Maximize, Minus, Navigation2, Plane, PlaneLanding, PlaneTakeoff, Plus } from 'lucide-react';
+import type { Phase, Point } from '@aeroflow/shared';
+import { useSimulation } from './useSimulation';
 import { fit, pan, project, zoomAt, type View } from './geometry';
 import { createRenderer, flightNumber, parked, type Feed } from './renderer';
 import './map.css';
@@ -9,43 +10,6 @@ const phases: Record<Phase, string> = {
   landing: 'Landing', taxiIn: 'Taxi in', servicing: 'Servicing', boarding: 'Boarding',
   pushback: 'Pushback', taxiOut: 'Taxi out', takeoff: 'Takeoff', airborne: 'Airborne',
 };
-
-function useSimulation() {
-  const [feed, setFeed] = useState<Feed>();
-  const [live, setLive] = useState(false);
-  useEffect(() => {
-    let socket: WebSocket;
-    let retry: number;
-    let stale: number;
-    function connect() {
-      socket = new WebSocket('/ws/simulation');
-      socket.onmessage = ({ data }) => {
-        const frame: SimulationEvent = JSON.parse(data);
-        const received = performance.now();
-        setFeed(last => {
-          if (frame.type === 'snapshot') return { airport: frame.airport, frame, received, connectedAt: received };
-          if (!last || frame.sequence <= last.frame.sequence) return last;
-          return { ...last, frame, previous: last.frame, received };
-        });
-        setLive(true);
-        clearTimeout(stale);
-        stale = window.setTimeout(() => setLive(false), 3500);
-      };
-      socket.onclose = () => {
-        setLive(false);
-        retry = window.setTimeout(connect, 2000);
-      };
-    }
-    connect();
-    return () => {
-      clearTimeout(retry);
-      clearTimeout(stale);
-      socket.onclose = socket.onmessage = null;
-      socket.close();
-    };
-  }, []);
-  return { feed, live };
-}
 
 interface MapProps {
   feed: Feed;
@@ -215,15 +179,22 @@ export function Surface({ feed }: { feed: Feed }) {
 }
 
 export default function LiveMap() {
-  const { feed, live } = useSimulation();
+  const { feed, live, state } = useSimulation();
   return (
     <main className="wrap live-map">
       <div className="row map-heading">
-        <h1>Live Map</h1>
-        <span className={`summary ${live ? 'good' : ''}`} role="status">{live ? 'Live' : feed ? 'Paused' : 'Connecting'}</span>
-        {feed && <div className="model-time"><Clock3 size={16} /><span>Model time</span>{feed.frame.modelTime.slice(11, 19)} UTC</div>}
+        <div>
+          <div className="map-title">
+            <h1>Live Map</h1>
+            <span className={`summary ${live ? 'good' : ''}`} role="status">{state}</span>
+          </div>
+          <div className="model-time">
+            <Clock3 size={15} />Model time · {feed ? `${feed.frame.modelTime.slice(0, 19).replace('T', ' ')} UTC` : '—'}
+          </div>
+        </div>
+        <a className="page-action" href="#schedule"><CalendarDays />Flight Schedule</a>
       </div>
-      {feed ? <Surface feed={feed} /> : <div className="map-area map-message">Waiting for the airport snapshot…</div>}
+      {feed ? <Surface feed={feed} /> : <p className="waiting">Waiting for the airport snapshot…</p>}
     </main>
   );
 }

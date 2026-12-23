@@ -54,6 +54,15 @@ test('sorts the entire horizon, filters by scope, date and multiple fields, and 
   expect(findRotations(index, { ...query, search: 'BA284', scope: 'forecast' }).length).toBe(0);
 });
 
+test('displayed UTC arrival dates match ISO dates, including in multi-field searches', () => {
+  const search = (text: string) => findRotations(index, { ...query, search: text });
+  const arrivals = search('01 Jan 2026');
+  expect([...arrivals]).toEqual([1, 0]);
+  expect(arrivals).toEqual(search('2026-01-01'));
+  expect(search('LHR  02 jan 2026 FUEL-A03')).toEqual(search('LHR 2026-01-02 FUEL-A03'));
+  expect(search('01 Sept 2026')).toEqual(search('2026-09-01'));
+});
+
 test('overscan is bounded at the first, partial, last and empty windows', () => {
   expect(visibleRange(100000, 0, 680, 68)).toEqual({ first: 0, end: 10, from: 0, to: 17 });
   expect(visibleRange(100000, 3400001, 680, 68)).toEqual({ first: 50000, end: 50011, from: 49993, to: 50018 });
