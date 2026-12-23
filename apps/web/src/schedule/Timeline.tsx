@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Fuel, SquareParking, Truck } from 'lucide-react';
 import type { Booking, BookingEdit, Lane, Schedule } from '@aeroflow/shared';
 import { previewEdit, zoneAt, type Zone } from './gesture';
@@ -17,6 +17,7 @@ interface Props {
   submit: (booking: Booking, edit: BookingEdit, version: number) => void;
   saving: boolean;
   connected: boolean;
+  notice: ReactNode;
   blocker?: string;
 }
 
@@ -27,9 +28,8 @@ interface Drag {
   pointer: number;
   zone: Zone;
   track: HTMLElement;
+  noticeHeight: number;
   origin: number;
-  x: number;
-  y: number;
   preview?: { booking: Booking; edit: BookingEdit; offsetY: number };
 }
 
@@ -59,8 +59,10 @@ function zoneFor(event: PointerEvent<HTMLButtonElement>, future: boolean) {
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
-export function Timeline({ schedule: latest, modelTime, selected, choose: select, submit, saving, connected, blocker }: Props) {
+export function Timeline({ schedule: latest, modelTime, selected, choose: select, submit, saving, connected, blocker, notice }: Props) {
   const [drag, setDrag] = useState<Drag>();
+  // A scroll or release can follow pointermove before React renders its preview.
+  const cursor = useRef<{ x: number; y: number; preview?: Drag['preview'] }>({ x: 0, y: 0 });
   const [edge, setEdge] = useState<string>();
   const [outside, setOutside] = useState<Lane>();
   const preview = drag?.preview;
@@ -82,6 +84,7 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
   const percent = (ms: number) => `${100 * ms / (day.end - day.start)}%`;
   const range = (b: Booking) => `${clock(b.start)}${b.start < day.start ? ' (−1d)' : ''} – ${clock(b.end)}${b.end >= day.end ? ' (+1d)' : ''}`;
   const scroller = useRef<HTMLDivElement>(null);
+  const noticeSlot = useRef<HTMLDivElement>(null);
 
   // Never downgrade a captured time + resource change to a resource-only
   // move if the operation starts while the pointer is held.
@@ -104,7 +107,10 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
   }, [drag?.pointer]);
 
   function updateDrag(x: number, y: number) {
-    if (drag) setDrag({ ...drag, x, y, preview: atPoint(drag, x, y, now) });
+    if (!drag) return;
+    const preview = atPoint(drag, x, y, now);
+    cursor.current = { x, y, preview };
+    setDrag({ ...drag, preview });
   }
 
   function choose(booking: Booking) {
@@ -142,7 +148,11 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
     else setOutside(lane);
   }
 
-  return (
+  // If there was no notice at pickup, show an incoming one over the disabled
+  // toolbar. Keep the original space even if a notice disappears mid-drag.
+  const overlay = drag?.noticeHeight === 0;
+  return <>
+    <div className="timeline-notice" ref={noticeSlot} style={{ height: drag?.noticeHeight }}>{!overlay && notice}</div>
     <section className="planning-panel timeline" aria-label="Resource assignments">
       <div className="row gantt-head">
         <div className="lane-picker">
@@ -153,9 +163,10 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
         </div>
         <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving booking…'
           : 'Drag to move. Drag either edge to resize.'}</p>
+        {overlay && notice}
       </div>
       <div className="gantt-scroll" ref={scroller} tabIndex={0} role="region" aria-label="Daily bookings"
-        data-gesture={drag?.zone} onScroll={() => { if (drag) updateDrag(drag.x, drag.y); }}>
+        data-gesture={drag?.zone} onScroll={() => updateDrag(cursor.current.x, cursor.current.y)}>
         <div className={`gantt gantt-${kind}`} style={{ width: `calc(var(--lane-width) + ${day.intervalCount} * var(--tick))` }}>
           <div className="gantt-axis">
             <strong>Resource<small>UTC</small></strong>
@@ -200,9 +211,11 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                         if (!editable || drag || !event.isPrimary || event.button !== 0) return;
                         const track = event.currentTarget.parentElement!;
                         event.currentTarget.setPointerCapture(event.pointerId);
+                        cursor.current = { x: event.clientX, y: event.clientY };
                         setDrag({
                           schedule, booking: b, future, pointer: event.pointerId, zone: zoneFor(event, future), track,
-                          origin: event.clientX - track.getBoundingClientRect().left, x: event.clientX, y: event.clientY,
+                          noticeHeight: noticeSlot.current!.getBoundingClientRect().height,
+                          origin: event.clientX - track.getBoundingClientRect().left,
                         });
                       }}
                       onPointerMove={event => {
@@ -212,9 +225,10 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                       onPointerLeave={() => setEdge(undefined)}
                       onPointerUp={event => {
                         if (drag?.pointer !== event.pointerId) return;
-                        const drop = atPoint(drag, event.clientX, event.clientY, now);
+                        // Release can invalidate a preview, but must never invent a different edit.
+                        const drop = cursor.current.preview;
                         setDrag(undefined);
-                        if (drop) {
+                        if (drop && atPoint(drag, event.clientX, event.clientY, now)) {
                           choose(drag.booking);
                           submit(drag.booking, drop.edit, drag.schedule.version);
                         }
@@ -249,5 +263,5 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
         </label>
       </div>}
     </section>
-  );
+  </>;
 }

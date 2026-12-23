@@ -35,11 +35,12 @@ export function receive(board: Board, snapshot: ScheduleSnapshot, success?: stri
   if (rejection) {
     const { conflict, move } = rejection;
     const flight = schedule.rows.find(row => row.flightId === move.flightId)!;
-    const booking = 'bookingId' in move && schedule.day?.bookings.find(b => b.id === move.bookingId);
+    const start = conflict.code === 'stale' ? conflict.proposedStart
+      : 'bookingId' in move ? schedule.day?.bookings.find(b => b.id === move.bookingId)?.start : undefined;
     const blocker = schedule.day?.bookings.find(b => b.id === conflict.blockingBookingId);
     const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
     const blockingFlight = blocker && schedule.rows.find(r => r.flightId === blocker.flightId);
-    const visit = `${flight.inbound} / ${flight.outbound}${booking ? ` at ${clock(booking.start)} UTC` : ''}`;
+    const visit = `${flight.inbound} / ${flight.outbound}${start !== undefined ? ` at ${clock(start)} UTC` : ''}`;
     const detail = blockingFlight && blocker
       ? ` ${blockingFlight.inbound} / ${blockingFlight.outbound} · ${clock(blocker.start)}–${clock(blocker.end)} UTC.` : '';
     next.notice = {

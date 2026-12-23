@@ -2,7 +2,7 @@ import type {
   Airport, BookingChange, Conflict, Dispatch, Plan, SimulationFrame,
 } from '@aeroflow/shared';
 import { scheduleFor, staleVersion } from './allocations';
-import { bookingDay, bookingFor, proposeBookingEdit } from './bookings';
+import { bookingDay, bookingFor, proposeBookingEdit, requestedBooking } from './bookings';
 import { rotationConflict, rotationTiming, visitAssignment } from './rotation';
 
 export function dailyScheduleFor(airport: Airport, frame: SimulationFrame, plan: Plan) {
@@ -24,7 +24,7 @@ export function dailyScheduleFor(airport: Airport, frame: SimulationFrame, plan:
 type DailySchedule = ReturnType<typeof dailyScheduleFor>;
 type Decision = { move: Dispatch } & ({ updated: Plan; conflict?: never } | { conflict: Conflict; updated?: never });
 
-function validChange(input: unknown, schedule: DailySchedule): input is BookingChange {
+export function validChange(input: unknown, schedule: DailySchedule): input is BookingChange {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 3) return false;
   const { bookingId, version, edit } = input as BookingChange;
   if (typeof bookingId !== 'string' || !Number.isSafeInteger(version) || version < 0 ||
@@ -36,8 +36,7 @@ function validChange(input: unknown, schedule: DailySchedule): input is BookingC
   return keys === 2 || (keys === 3 && typeof edit.resourceId === 'string');
 }
 
-// Undefined means malformed input, not a rejected dispatch. Resolve all
-// identity, timing and lane data from the same locked snapshot as the version.
+// The day describes the submitted version; only the locked plan can be edited.
 export function decideChange(
   airport: Airport, plan: Plan, schedule: DailySchedule, input: unknown,
 ): Decision | undefined {
@@ -46,10 +45,11 @@ export function decideChange(
   const booking = schedule.day.bookings.find(b => b.id === bookingId);
   if (!booking) return;
   const { flightId, kind } = booking;
-  const target = edit.type === 'move' ? edit.resourceId ?? booking.resourceId : booking.resourceId;
+  const proposed = requestedBooking(booking, edit);
+  const target = proposed.resourceId;
   if (!schedule.lanes[kind].includes(target)) return;
   const move = { bookingId, edit, version, flightId, kind, target };
-  if (version !== plan.version) return { move, conflict: staleVersion };
+  if (version !== plan.version) return { move, conflict: { ...staleVersion, proposedStart: proposed.start } };
 
   const updated = proposeBookingEdit(plan, booking, edit, schedule.modelTime);
   if (!updated) {

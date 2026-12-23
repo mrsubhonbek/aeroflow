@@ -84,6 +84,7 @@ export interface Schedule {
 export interface Conflict {
   code: 'stale' | 'overlap' | 'infeasible';
   message: string;
+  proposedStart?: number;
   blockingFlightId?: string;
   blockingBookingId?: string;
 }

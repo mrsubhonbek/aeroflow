@@ -181,6 +181,7 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates on
     expect((await load()).day!.bookings).toEqual(initial.day!.bookings);
     await assignment('stand', stands[index]).click();
     await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.gantt-foot')).toContainText('Active');
     await bar.dragTo(lane(page, busy));
     await expect(page.getByRole('alert')).toContainText(`${busy} is reserved`);
     await expect(bar).toBeVisible();
@@ -608,6 +609,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
   const visit = all.filter(b => b.flightId === stand.flightId && b.originalArrival === stand.originalArrival);
   const fuel = visit.find(b => b.kind === 'fuel')!;
   const tug = visit.find(b => b.kind === 'tug')!;
+  expect([stand, fuel, tug].map(b => (b.end - b.start) / 60000)).toEqual([32, 18, 4]);
   const expected = new Map(all.map(b => [b.id, { ...b }]));
   const patches: BookingChange[] = [];
   page.on('request', r => { if (r.method() === 'PATCH') patches.push(r.postDataJSON()); });
@@ -617,7 +619,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
 
   async function gesture(
     b: Booking, zone: 'move' | 'start' | 'end', dx: number, rows = 0,
-    result: 'ok' | 'noop' | 'cancel' | 'conflict' | 'scroll' = 'ok',
+    result: 'ok' | 'noop' | 'cancel' | 'outside' | 'conflict' | 'scroll' = 'ok',
   ) {
     const bar = card(page, b);
     await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
@@ -645,7 +647,8 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
     }
     expect(patches).toHaveLength(count);
     if (result === 'cancel') await page.keyboard.press('Escape');
-    if (result === 'cancel' || result === 'noop') {
+    if (result === 'outside') await page.mouse.move(10, 10);
+    if (result === 'cancel' || result === 'outside' || result === 'noop') {
       await page.mouse.up();
       await expect(bar).not.toHaveClass(/dragging/);
       await expect(page.locator('.gantt-foot')).not.toContainText('Preview');
@@ -684,7 +687,9 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
   }
 
   await gesture(stand, 'move', 1, 0, 'cancel');
+  await gesture(stand, 'move', 1, 0, 'outside');
   await gesture(stand, 'start', 1, 0, 'noop');
+  await gesture(stand, 'end', -1, 0, 'noop');
   await gesture(stand, 'move', 1, 1, 'conflict');
   await gesture(stand, 'move', -1, 0, 'scroll');
   // The hint must not reflow the grid and turn horizontal input into a row change.
@@ -698,6 +703,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
   await gesture(stand, 'start', -1, 1);
   await gesture(stand, 'end', 1);
   await page.getByRole('button', { name: 'Fuel trucks' }).click();
+  await gesture(fuel, 'start', 1, 0, 'noop');
   await gesture(fuel, 'end', -1, 0, 'noop');
   await gesture(fuel, 'start', -1);
   await gesture(fuel, 'start', 1);
@@ -705,6 +711,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
   await gesture(fuel, 'end', -1);
   await page.getByRole('button', { name: 'Tugs' }).click();
   await gesture(tug, 'start', 1, 0, 'noop');
+  await gesture(tug, 'end', -1, 0, 'noop');
   await gesture(tug, 'move', -1);
   await gesture(tug, 'move', 1);
   await gesture(tug, 'start', -1);
@@ -796,4 +803,172 @@ test.describe('touch timeline', () => {
     const final: Schedule = await (await request.get('/api/schedule')).json();
     expect(final.day!.bookings).toEqual(initial.day!.bookings);
   });
+});
+
+async function holdCard(client: Page, booking: Booking, steps: number) {
+  const bar = card(client, booking);
+  await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+  await bar.click();
+  const box = (await bar.boundingBox())!;
+  const cell = (await client.locator('.time-scale span').first().boundingBox())!.width;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await client.mouse.move(x, y);
+  await client.mouse.down();
+  if (steps) {
+    await client.mouse.move(x + steps * cell, y);
+    await expect(bar).toHaveClass(/dragging/);
+  }
+}
+
+for (const [flight, start, steps] of [['F05', '19:55:10', -1], ['F04', '16:05:10', 0]] as const) {
+  test(`peer overlap cannot change the held ${flight} tug drop`, async ({ page, browser, baseURL, request }) => {
+    const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+    const initial = await load();
+    const day = initial.day!;
+    const tug = day.bookings.find(b => b.flightId === flight && b.kind === 'tug' &&
+      new Date(b.start).toISOString().slice(11, 19) === start)!;
+    const stand = day.bookings.find(b => b.flightId === 'F03' && b.kind === 'stand' &&
+      b.start <= tug.start && b.end > tug.start)!;
+    const context = await browser.newContext({ baseURL });
+    const peer = await context.newPage();
+    const writes: BookingChange[] = [];
+    page.on('request', r => { if (r.method() === 'PATCH') writes.push(r.postDataJSON()); });
+    try {
+      await Promise.all([page.goto('/#timeline'), peer.goto('/#timeline')]);
+      await page.getByRole('button', { name: 'Tugs' }).click();
+      await holdCard(page, tug, steps);
+      const bar = card(page, tug);
+      const preview = await bar.getAttribute('aria-label');
+      const grid = page.getByRole('region', { name: 'Daily bookings' });
+      const rect = await grid.boundingBox();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      const rejected = peer.waitForResponse(r => r.request().method() === 'PATCH');
+      await card(peer, stand).dragTo(lane(peer, 'A04'));
+      expect((await rejected).status()).toBe(409);
+      await expect(page.getByRole('alert')).toContainText('A04 is reserved');
+      await expect(bar).toHaveAttribute('aria-label', preview!);
+      const held = await grid.boundingBox();
+      await page.mouse.up();
+      if (steps) await expect(page.getByRole('status')).toBeVisible();
+      const current = await load();
+      expect(writes).toEqual(steps ? [{ bookingId: tug.id, version: initial.version, edit: { type: 'move', steps } }] : []);
+      expect(held).toEqual(rect);
+      expect(current.version).toBe(initial.version + (steps ? 1 : 0));
+      expect(current.day!.bookings.find(b => b.id === tug.id)).toEqual({
+        ...tug, start: tug.start + steps * day.stepMs, end: tug.end + steps * day.stepMs,
+      });
+      await expect(bar).toHaveAttribute('aria-label', preview!);
+    } finally {
+      await context.close();
+      const state = await load();
+      const saved = state.day!.bookings.find(b => b.id === tug.id)!;
+      if (saved.start !== tug.start || saved.resourceId !== tug.resourceId) {
+        const data = { bookingId: tug.id, version: state.version, edit: {
+          type: 'move', steps: (tug.start - saved.start) / day.stepMs, resourceId: tug.resourceId,
+        } };
+        expect((await request.patch('/api/schedule', { data })).status()).toBe(200);
+      }
+    }
+  });
+}
+
+test('stale tug notifications describe the captured proposal on both clients', async ({ page, browser, baseURL, request }) => {
+  const initial: Schedule = await (await request.get('/api/schedule')).json();
+  const tug = initial.day!.bookings.find(b => b.flightId === 'F02' && b.kind === 'tug' &&
+    new Date(b.start).toISOString().slice(11, 19) === '17:45:10')!;
+  const context = await browser.newContext({ baseURL });
+  const peer = await context.newPage();
+  try {
+    for (const client of [page, peer]) {
+      await client.goto('/#timeline');
+      await client.getByRole('button', { name: 'Tugs' }).click();
+    }
+    await holdCard(page, tug, -1);
+    const grid = page.getByRole('region', { name: 'Daily bookings' });
+    const rect = await grid.boundingBox();
+    await card(peer, tug).dragTo(lane(peer, 'TUG-A03'));
+    await expect(page.getByText(`Live · v${initial.version + 1}`)).toBeVisible();
+    expect(await grid.boundingBox()).toEqual(rect);
+    await expect(card(page, tug)).toHaveAccessibleName(/on TUG-A02 · 17:40:10/);
+    const dropped = page.waitForResponse(r => r.request().method() === 'PATCH');
+    await page.mouse.up();
+    const response = await dropped;
+    expect(response.status()).toBe(409);
+    const { schedule } = await response.json();
+    expect(schedule.version).toBe(initial.version + 1);
+    expect(schedule.rejection.move).toMatchObject({ bookingId: tug.id, version: initial.version, target: 'TUG-A02' });
+    for (const client of [page, peer]) {
+      await expect(client.getByRole('alert')).toContainText('17:40:10 UTC on TUG-A02 rejected');
+      await expect(card(client, tug)).toHaveAccessibleName(/on TUG-A03 · 17:45:10/);
+    }
+    const recording: Recording = await (await request.get('/api/replay')).json();
+    expect(recording.actions.at(-1)).toMatchObject({
+      rejection: 'stale', move: { target: 'TUG-A02' }, proposed: { resourceId: 'TUG-A02', start: tug.start - 300000 },
+    });
+    const explicit = await request.patch('/api/schedule', { data: {
+      bookingId: tug.id, version: initial.version, edit: { type: 'move', steps: -1, resourceId: 'TUG-A04' },
+    } });
+    expect(explicit.status()).toBe(409);
+    for (const client of [page, peer]) await expect(client.getByRole('alert')).toContainText('on TUG-A04 rejected');
+  } finally {
+    await context.close();
+    await restore(request, [tug]);
+  }
+});
+
+test('a held tug drop is stale when another dispatcher moves its stand across midnight', async ({
+  page, browser, baseURL, request,
+}) => {
+  const initial: Schedule = await (await request.get('/api/schedule')).json();
+  const day = initial.day!;
+  const tug = day.bookings.find(b => b.flightId === 'F06' && b.kind === 'tug' &&
+    new Date(b.start).toISOString().slice(11, 19) === '23:45:10')!;
+  const stand = day.bookings.find(b => b.flightId === tug.flightId && b.originalArrival === tug.originalArrival &&
+    b.kind === 'stand')!;
+  const replay = async (): Promise<Recording> => (await request.get('/api/replay')).json();
+  const analytics = async (): Promise<Analytics> => (await request.get('/api/analytics')).json();
+  const before = await analytics();
+  const count = (await replay()).actions.length;
+  const context = await browser.newContext({ baseURL });
+  const peer = await context.newPage();
+  const version = initial.version + 1;
+  try {
+    await Promise.all([page.goto('/#timeline'), peer.goto('/#timeline')]);
+    await page.getByRole('button', { name: 'Tugs' }).click();
+    await holdCard(page, tug, -1);
+    await holdCard(peer, stand, 3);
+    const accepted = peer.waitForResponse(r => r.request().method() === 'PATCH');
+    await peer.mouse.up();
+    expect((await accepted).status()).toBe(200);
+    // The WebSocket update has reached A, but the pointer still owns the old card.
+    await expect(page.getByText(`Live · v${version}`)).toBeVisible();
+    await expect(card(page, tug)).toHaveClass(/dragging/);
+    const dropped = page.waitForResponse(r => r.request().method() === 'PATCH');
+    await page.mouse.up();
+    const response = await dropped;
+    const change = { bookingId: tug.id, version: initial.version, edit: { type: 'move', steps: -1 } };
+    expect(response.request().postDataJSON()).toEqual(change);
+    expect(response.status()).toBe(409);
+    expect((await response.json()).conflict.code).toBe('stale');
+    for (const client of [page, peer]) await expect(client.getByRole('alert')).toContainText('schedule changed');
+    await expect(card(page, tug)).toHaveCount(0);
+    for (const data of [
+      { ...change, version }, { ...change, bookingId: `${tug.id}0` },
+      { ...change, edit: { ...change.edit, resourceId: 'A01' } },
+      { ...change, edit: { ...change.edit, steps: '-1' } },
+    ]) expect((await request.patch('/api/schedule', { data })).status()).toBe(400);
+    const current: ScheduleSnapshot = await (await request.get('/api/schedule')).json();
+    expect(current.version).toBe(version);
+    expect(current.day!.bookings.some(b => b.id === tug.id)).toBe(false);
+    expect(current.rejection).toMatchObject({ move: change, conflict: { code: 'stale' } });
+    expect((await replay()).actions.slice(count)).toMatchObject([
+      { version, rejection: null, move: { bookingId: stand.id, edit: { steps: 3 } } },
+      { version, rejection: 'stale', move: change, before: tug, proposed: { start: tug.start - day.stepMs } },
+    ]);
+    expect(await analytics()).toMatchObject({
+      accepted: before.accepted + 1, rejected: { ...before.rejected, stale: before.rejected.stale + 1 },
+    });
+  } finally {
+    await context.close();
+  }
 });

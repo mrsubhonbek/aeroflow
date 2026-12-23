@@ -114,6 +114,7 @@
   .flight-foot { padding: 10px 12px; flex-wrap: wrap; gap: 4px; }
   .flight-scroll { max-height: clamp(272px, 100dvh - 434px, 680px); }
 }
+.timeline-notice { display: flow-root; }
 .plan-notice {
   background: color-mix(in srgb, currentColor 8%, var(--background));
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
@@ -123,6 +124,8 @@
   margin-bottom: 16px;
 }
 .gantt-head, .gantt-foot { padding: 16px 20px; }
+.gantt-head { position: relative; }
+.gantt-head .plan-notice { position: absolute; inset: 0; margin: 0; padding: 8px 12px; }
 .lane-picker { gap: 3px; border-radius: 10px; padding: 4px; background: #0a111d; }
 .lane-picker button { background: none; color: var(--muted); border: 1px solid transparent; }
 .lane-picker button:hover { color: var(--text); }

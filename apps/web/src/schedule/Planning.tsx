@@ -100,6 +100,11 @@ export function Planning({ timeline }: { timeline: boolean }) {
   const date = day && new Date(day.start).toLocaleDateString('en-GB', {
     day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC',
   });
+  const message = notice && (
+    <div role={notice.error ? 'alert' : 'status'} className={`plan-notice ${notice.error ? 'bad' : 'good'}`}>
+      {notice.error ? <CircleAlert /> : <CircleCheck />}{notice.message}
+    </div>
+  );
   return (
     <main className="wrap planning">
       <div className="row planning-heading">
@@ -117,15 +122,11 @@ export function Planning({ timeline }: { timeline: boolean }) {
           ? <a className="page-action" href="#schedule"><CalendarDays />Flight Schedule</a>
           : <a className="page-action" href="#timeline"><ChartGantt />Resource Timeline</a>}
       </div>
-      {notice && (
-        <div role={notice.error ? 'alert' : 'status'} className={`plan-notice ${notice.error ? 'bad' : 'good'}`}>
-          {notice.error ? <CircleAlert /> : <CircleCheck />}{notice.message}
-        </div>
-      )}
+      {!timeline && message}
       {!schedule && <p className="waiting">Connecting to the live schedule…</p>}
       {schedule && (timeline
         ? day && modelTime
-          ? <Timeline key={day.start} schedule={schedule} modelTime={modelTime} selected={selected}
+          ? <Timeline key={day.start} schedule={schedule} modelTime={modelTime} selected={selected} notice={message}
               choose={choose} submit={submit} saving={saving} connected={connected} blocker={notice?.blocker} />
           : <p className="waiting" role="alert">Daily reservations are unavailable.</p>
         : <FlightTable schedule={schedule} open={choose} view={table.current} />)}
