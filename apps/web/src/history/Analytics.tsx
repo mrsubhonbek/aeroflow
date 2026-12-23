@@ -31,23 +31,26 @@ function UtilizationChart({ title, rows, icon: Icon, tone }: {
 }
 
 function Decisions({ report }: { report: Report }) {
-  const { accepted, rejected: { overlap, stale } } = report;
-  const total = accepted + overlap + stale;
+  const { accepted, rejected: { overlap, stale, infeasible = 0 } } = report;
+  const rejected = overlap + stale + infeasible;
+  const total = accepted + rejected;
   return (
     <section className="history-panel decisions" aria-label="Dispatch decisions">
       <div className="row">
         <h2>Dispatch decisions</h2>
-        <span>{total} {total === 1 ? 'attempt' : 'attempts'} · {overlap + stale} rejected</span>
+        <span>{total} {total === 1 ? 'attempt' : 'attempts'} · {rejected} rejected</span>
       </div>
       <div className="meter" aria-hidden="true">
         <div className="accepted" style={{ flex: accepted }} />
         <div className="overlap" style={{ flex: overlap }} />
         <div className="stale" style={{ flex: stale }} />
+        <div className="infeasible" style={{ flex: infeasible }} />
       </div>
       <div className="decision-key">
         <span className="accepted">Accepted <strong>{accepted}</strong></span>
         <span className="overlap">Resource overlap <strong>{overlap}</strong></span>
         <span className="stale">Stale version <strong>{stale}</strong></span>
+        <span className="infeasible">Infeasible <strong>{infeasible}</strong></span>
         <a className="link" href="#replay">Review dispatch history <ArrowRight /></a>
       </div>
     </section>

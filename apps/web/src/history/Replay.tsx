@@ -1,10 +1,38 @@
 import { useLayoutEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, History, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
-import type { Recording, SimulationFrame } from '@aeroflow/shared';
+import type { Booking, RecordedAction, Recording, SimulationFrame } from '@aeroflow/shared';
 import { Surface } from '../map/LiveMap';
 import type { Feed } from '../map/renderer';
 import { timestamp, useHistory } from './useHistory';
 import './history.css';
+
+const reasons = { overlap: 'Resource overlap', stale: 'Stale version', infeasible: 'Infeasible' };
+const lanes = { stand: 'Stand', fuel: 'Fuel truck', tug: 'Tug' };
+
+function interval(booking: Booking) {
+  const start = timestamp(new Date(booking.start).toISOString());
+  const end = timestamp(new Date(booking.end).toISOString());
+  const until = start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end;
+  return `${booking.resourceId} · ${start} – ${until} UTC`;
+}
+
+function ActionDetails({ action }: { action: RecordedAction }) {
+  const { move, before, after, proposed } = action;
+  const lane = lanes[move.kind];
+  if (!('bookingId' in move)) return <div>{lane} · Recurring assignment</div>;
+  const { edit } = move;
+  const operation = edit.type === 'resize' ? `Resize ${edit.edge}`
+    : !edit.steps ? 'Reassign' : edit.resourceId ? 'Move and reassign' : 'Move';
+  return (
+    <div className="action-details">
+      <div>{lane} · {operation}{edit.steps !== 0 && ` ${edit.steps > 0 ? '+' : ''}${edit.steps * 5} min`}</div>
+      <div>Booking {move.bookingId}</div>
+      {before && <div>Before: {interval(before)}</div>}
+      {after && <div>After: {interval(after)}</div>}
+      {proposed && <div>Proposed: {interval(proposed)}</div>}
+    </div>
+  );
+}
 
 function DispatchLog({ recording, frame, seek }: {
   recording: Recording; frame: SimulationFrame; seek: (sequence: number) => void;
@@ -33,14 +61,16 @@ function DispatchLog({ recording, frame, seek }: {
       </div>
       <h3>After frame {frame.sequence} · {step.length} {step.length === 1 ? 'action' : 'actions'}</h3>
       {step.length ? <ol key={frame.sequence}>
-        {step.map(({ move, version, rejection }, i) => {
+        {step.map((action, i) => {
+          const { move, version, rejection } = action;
           const flight = airport.flights.find(f => f.id === move.flightId)!;
           return (
             <li key={i}>
-              <strong>{flight.inbound} / {flight.outbound} → {move.target}</strong>
+              <strong>{flight.inbound} / {flight.outbound} → {action.proposed?.resourceId ?? move.target}</strong>
               <div className={rejection ? 'bad' : 'good'}>
-                {rejection ? `Rejected · ${rejection === 'overlap' ? 'Resource overlap' : 'Stale version'}` : 'Accepted'} · v{version}
+                {rejection ? `Rejected · ${reasons[rejection]}` : 'Accepted'} · v{version}
               </div>
+              <ActionDetails action={action} />
             </li>
           );
         })}

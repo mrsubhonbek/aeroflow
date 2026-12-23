@@ -7,7 +7,7 @@ function report(samples: Observations['samples']) {
   return summarize({
     airport: demo, startTime: demo.startTime, samples,
     endTime: new Date(Date.parse(demo.startTime) + samples.length * 10000).toISOString(),
-    accepted: 2, rejected: { overlap: 3, stale: 1 },
+    accepted: 2, rejected: { overlap: 3, stale: 1, infeasible: 2 },
   });
 }
 
@@ -21,7 +21,7 @@ test('four recorded steps count travel and work but not idle vehicles or rejecte
       { resourceId: 'TUG-A01', status: i === 1 ? 'working' : 'idle', flightId: i === 1 ? 'F01' : null, position },
     ],
   })));
-  expect(data).toMatchObject({ durationSeconds: 40, accepted: 2, rejected: { overlap: 3, stale: 1 } });
+  expect(data).toMatchObject({ durationSeconds: 40, accepted: 2, rejected: { overlap: 3, stale: 1, infeasible: 2 } });
   expect(data.stands[0]).toEqual({ id: 'A01', busySeconds: 20, percent: 50 });
   expect(data.stands[1]).toEqual({ id: 'A02', busySeconds: 0, percent: 0 });
   expect(data.fuel[1]).toEqual({ id: 'FUEL-A02', busySeconds: 30, percent: 75 });

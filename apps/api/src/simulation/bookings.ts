@@ -48,6 +48,16 @@ export function bookingDay(airport: Airport, plan: Plan, modelTime: string): Boo
   return { start, end, stepMs, intervalCount: dayMs / stepMs, bookings: bookingsBetween(airport, plan, start, end) };
 }
 
+// Describe the request independently of whether it can be committed.
+export function requestedBooking(current: Booking, edit: BookingEdit): Booking {
+  const delta = edit.steps * stepMs;
+  if (edit.type === 'resize') return { ...current, [edit.edge]: current[edit.edge] + delta };
+  return {
+    ...current, start: current.start + delta, end: current.end + delta,
+    resourceId: edit.resourceId ?? current.resourceId,
+  };
+}
+
 // Calculate a candidate only. Resource conflicts and flight phase constraints
 // must be checked against the whole candidate before committing it.
 export function proposeBookingEdit(
@@ -63,14 +73,7 @@ export function proposeBookingEdit(
     const base = baseBooking(plan, flightId, originalArrival, lane);
     const current = overrides[base.id] ?? base;
     if (current.end <= now || (delta !== 0 && current.start <= now)) return;
-    const next = { ...current };
-    if (edit.type === 'move') {
-      next.start += delta;
-      next.end += delta;
-      if (lane === kind && edit.resourceId !== undefined) next.resourceId = edit.resourceId;
-    } else {
-      next[edit.edge] += delta;
-    }
+    const next = requestedBooking(current, lane === kind ? edit : { type: 'move', steps: edit.steps });
     if (!Number.isSafeInteger(next.start) || !Number.isSafeInteger(next.end)) return;
     if (delta !== 0 && next.start <= now) return;
     if (next.end - next.start < base.end - base.start) return;

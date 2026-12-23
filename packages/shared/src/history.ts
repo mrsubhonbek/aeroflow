@@ -1,5 +1,5 @@
 import type { Airport } from './simulation';
-import type { Conflict, Dispatch } from './schedule';
+import type { Booking, Conflict, Dispatch } from './schedule';
 
 export interface Utilization {
   id: string;
@@ -16,7 +16,7 @@ export interface Analytics {
   fuel: Utilization[];
   tugs: Utilization[];
   accepted: number;
-  rejected: Record<'overlap' | 'stale', number>;
+  rejected: Record<Conflict['code'], number>;
 }
 
 export interface RecordedAction {
@@ -24,6 +24,11 @@ export interface RecordedAction {
   version: number;
   move: Dispatch;
   rejection: Conflict['code'] | null;
+  // Recurring dispatches have no single booking. A rejected proposal is
+  // never an applied interval, even if another decision shares this frame.
+  before?: Booking;
+  after?: Booking;
+  proposed?: Booking;
 }
 
 export interface Recording {

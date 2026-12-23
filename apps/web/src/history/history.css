@@ -19,6 +19,7 @@
 .accepted { --tone: var(--positive); }
 .overlap { --tone: var(--negative); }
 .stale { --tone: #f9ca80; }
+.infeasible { --tone: #ad9aff; }
 .decision-key, .decision-key span, .utilization h2, .recorded, .transport form {
   display: flex;
   align-items: center;
@@ -80,6 +81,8 @@
 .dispatch-log ol { margin: 0; padding-left: 22px; overflow: auto; min-height: 0; flex: 1; }
 .dispatch-log li { padding: 5px 0; font-size: 12px; }
 .dispatch-log li strong { font-weight: 580; font-size: 13px; }
+.action-details { color: var(--muted); line-height: 1.5; margin-top: 4px; overflow-wrap: anywhere; }
+.action-details > div:first-child { color: var(--text); }
 .dispatch-log li::marker { color: var(--muted); }
 .dispatch-log .history-note { margin-top: auto; padding-top: 12px; font-size: 12px; }
 @media (max-width: 1020px) {

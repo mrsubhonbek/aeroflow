@@ -1,9 +1,31 @@
-import type { Airport, Plan, SimulationEvent } from '@aeroflow/shared';
+import type { Airport, Booking, Plan, RecordedAction, SimulationEvent } from '@aeroflow/shared';
 import type { Pool, PoolClient } from 'pg';
 import { initialPlan } from './allocations';
+import { bookingFor, requestedBooking } from './bookings';
 import { dailyScheduleFor } from './dispatch';
 import { demo } from './demo';
 import { nextFrame } from './engine';
+
+export interface StoredAction extends RecordedAction {
+  sourceResource: string | null;
+  sourceOverride: Booking | null;
+  resultOverride: Booking | null;
+}
+
+// An absent override can also mean that an edit restored the recurring
+// interval. Resolve it from the historical base, never from today's plan.
+export function recordedAction(initial: Plan, stored: StoredAction): RecordedAction {
+  const { sourceResource, sourceOverride, resultOverride, ...action } = stored;
+  const { move, rejection } = action;
+  if (!('bookingId' in move) || (move.version !== 0 && !sourceResource)) return action;
+  const originalArrival = Number(move.bookingId.slice(move.bookingId.lastIndexOf(':') + 1));
+  const base = bookingFor(initial, { flightId: move.flightId, originalArrival }, move.kind);
+  if (sourceResource) base.resourceId = sourceResource;
+  const before = sourceOverride ?? base;
+  return rejection
+    ? { ...action, before, proposed: requestedBooking(before, move.edit) }
+    : { ...action, before, after: resultOverride ?? base };
+}
 
 // Each insert commits an entire frame, including all simultaneous transitions.
 // Retry the same sequence after a timeout: a lost acknowledgement must not

@@ -414,7 +414,10 @@ test('recorded dispatches, utilization and playback stay independent of the live
     const recording: Recording = await (await recordingResponse).json();
     expect(recording.actions.slice(-3)).toMatchObject([
       { version: initial.version, rejection: 'overlap' },
-      { afterSequence: before, version: initial.version + 1, rejection: null, move: { bookingId: stand.id, target: target.id } },
+      {
+        afterSequence: before, version: initial.version + 1, rejection: null, move: { bookingId: stand.id, target: target.id },
+        before: stand, after: { ...stand, resourceId: target.id },
+      },
       { version: initial.version + 1, rejection: 'stale' },
     ]);
     await expect(replay.getByRole('button', { name: 'Fit airport' })).toBeVisible();
@@ -425,6 +428,9 @@ test('recorded dispatches, utilization and playback stay independent of the live
     const log = replay.getByRole('region', { name: 'Dispatch log' });
     await expect(log).toContainText(`After frame ${before} ·`);
     await expect(log).toContainText(`Accepted · v${initial.version + 1}`);
+    await expect(log).toContainText(`Booking ${stand.id}`);
+    await expect(log).toContainText('Stand · Reassign');
+    await expect(log).toContainText(`After: ${target.id}`);
     await replay.getByRole('button', { name: new RegExp(`${flight.inbound}|${flight.outbound}`) }).click();
     const details = replay.getByRole('region', { name: 'Flight details' });
     await expect(details.getByText(origin, { exact: true })).toBeVisible();
@@ -455,6 +461,7 @@ test('recorded dispatches, utilization and playback stay independent of the live
     expect(report.accepted).toBe(actions.filter(a => !a.rejection).length);
     expect(report.rejected.overlap).toBe(actions.filter(a => a.rejection === 'overlap').length);
     expect(report.rejected.stale).toBe(actions.filter(a => a.rejection === 'stale').length);
+    expect(report.rejected.infeasible).toBe(actions.filter(a => a.rejection === 'infeasible').length);
     const decisions = replay.getByRole('region', { name: 'Dispatch decisions' });
     await expect(decisions).toContainText(`Accepted ${report.accepted}`);
     await expect(decisions).toContainText(`Resource overlap ${report.rejected.overlap}`);
@@ -467,6 +474,67 @@ test('recorded dispatches, utilization and playback stay independent of the live
     await context.close();
     await restore(request, [stand]);
   }
+});
+
+test('replay keeps the exact interval of each move, rejected proposal and resize after a correction', async ({ page, request }) => {
+  const initial: Schedule = await (await request.get('/api/schedule')).json();
+  const day = initial.day!;
+  const stand = day.bookings.find(b => b.kind === 'stand' && b.originalArrival > Date.parse(initial.modelTime!) + 3600000 &&
+    b.end + 2 * day.stepMs < day.end)!;
+  const shifted = { ...stand, start: stand.start + day.stepMs, end: stand.end + day.stepMs };
+  const expanded = { ...shifted, end: shifted.end + day.stepMs };
+  let version = initial.version;
+  async function submit(edit: BookingEdit, status = 200) {
+    const data: BookingChange = { bookingId: stand.id, edit, version };
+    const response = await request.patch('/api/schedule', { data });
+    expect(response.status()).toBe(status);
+    if (status === 200) version++;
+  }
+  await submit({ type: 'move', steps: 1 });
+  try {
+    await submit({ type: 'resize', edge: 'start', steps: 1 }, 409);
+    await submit({ type: 'resize', edge: 'end', steps: 1 });
+  } finally {
+    if (version === initial.version + 2) await submit({ type: 'resize', edge: 'end', steps: -1 });
+    await submit({ type: 'move', steps: -1 });
+  }
+  const response = page.waitForResponse('**/api/replay');
+  await page.goto('/#replay');
+  const recording: Recording = await (await response).json();
+  const actions = recording.actions.slice(-5);
+  expect(actions).toMatchObject([
+    { rejection: null, before: stand, after: shifted },
+    { rejection: 'infeasible', before: shifted, proposed: { ...shifted, start: shifted.start + day.stepMs } },
+    { rejection: null, before: shifted, after: expanded },
+    { rejection: null, before: expanded, after: shifted },
+    { rejection: null, before: shifted, after: stand },
+  ]);
+  expect(actions[1].after).toBeUndefined();
+  const log = page.getByRole('region', { name: 'Dispatch log' });
+  const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+  for (const [i, label] of ['Move +5 min', 'Resize start +5 min', 'Resize end +5 min'].entries()) {
+    const sequence = actions[i].afterSequence;
+    const time = Date.parse(recording.airport.startTime) + sequence * recording.airport.stepSeconds * 1000;
+    await page.getByLabel('Jump to model time (UTC)').fill(new Date(time).toISOString().slice(0, 19));
+    await page.getByRole('button', { name: 'Go' }).click();
+    await expect(log).toContainText(`After frame ${sequence} ·`);
+    await expect(log).toContainText(`Booking ${stand.id}`);
+    await expect(log).toContainText(label);
+    if (i === 1) {
+      await expect(log).toContainText('Rejected · Infeasible');
+      await expect(log).toContainText(`Proposed: ${stand.resourceId}`);
+    }
+    if (i === 2) await expect(log).toContainText(`${clock(expanded.start)} – ${clock(expanded.end)} UTC`);
+  }
+  const analytics = page.waitForResponse('**/api/analytics');
+  await page.getByRole('link', { name: 'Analytics' }).click();
+  const report: Analytics = await (await analytics).json();
+  const decisions = page.getByRole('region', { name: 'Dispatch decisions' });
+  const { overlap, stale, infeasible } = report.rejected;
+  expect(infeasible).toBeGreaterThan(0);
+  await expect(decisions).toContainText(`Infeasible ${infeasible}`);
+  const rejected = overlap + stale + infeasible;
+  await expect(decisions).toContainText(`${report.accepted + rejected} attempts · ${rejected} rejected`);
 });
 
 test('two dispatchers follow the demo from the map to a recorded correction', async ({
