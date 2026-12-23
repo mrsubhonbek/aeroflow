@@ -1,5 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
-import type { Analytics, Move, Recording, Schedule, ScheduleSnapshot, SimulationEvent, SimulationFrame } from '@aeroflow/shared';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import type {
+  Analytics, Booking, BookingChange, Lane, Recording, Schedule, ScheduleRow, ScheduleSnapshot, SimulationEvent, SimulationFrame,
+} from '@aeroflow/shared';
 
 async function openMap(page: Page) {
   await page.goto('/');
@@ -101,24 +103,42 @@ test.describe('mobile map', () => {
   });
 });
 
-// Run after the read-only map checks in this file: changing a stand moves
-// the aircraft that those checks pick by its original screen coordinates.
-test('a conflicting drop leaves the schedule intact; a corrected drop updates the table and map', async ({ page, request }) => {
+function currentBooking(schedule: Schedule, row: ScheduleRow, kind: Lane) {
+  return schedule.day!.bookings.find(b =>
+    b.flightId === row.flightId && b.originalArrival === Date.parse(row.arrivalTime) && b.kind === kind)!;
+}
+
+// Earlier operational rows may already be completed in a running simulation.
+const recentRows = (schedule: Schedule) =>
+  [...schedule.rows].sort((a, b) => b.arrivalTime.localeCompare(a.arrivalTime));
+
+const card = (page: Page, booking: Booking) => page.locator(`[data-booking="${booking.id}"]`);
+const lane = (page: Page, id: string) => page.locator(`[data-lane="${id}"] .lane-name`);
+const revert = (booking: Booking, version: number): BookingChange => ({
+  bookingId: booking.id, version, edit: { type: 'move', resourceId: booking.resourceId, steps: 0 },
+});
+
+async function restore(request: APIRequestContext, bookings: Booking[]) {
+  for (const booking of bookings) {
+    const state: Schedule = await (await request.get('/api/schedule')).json();
+    if (state.day!.bookings.find(b => b.id === booking.id)?.resourceId === booking.resourceId) continue;
+    const response = await request.patch('/api/schedule', { data: revert(booking, state.version) });
+    expect(response.status()).toBe(200);
+  }
+}
+
+// Keep writers in this file: the real simulation and plan are shared across tests.
+test('a conflicting drop leaves the schedule intact; a corrected drop updates only the selected visit', async ({ page, request }) => {
   const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
   const initial = await load();
   await page.goto('/#schedule');
-  const { parked, positions } = await page.evaluate(() => new Promise<{
-    parked: string; positions: Record<string, { x: number; y: number }>;
-  }>(resolve => {
+  const parked = await page.evaluate(() => new Promise<string>(resolve => {
     const socket = new WebSocket('/ws/simulation');
     socket.onmessage = ({ data }) => {
       const event: SimulationEvent = JSON.parse(data);
       if (event.type !== 'snapshot') return;
       const arrivals = event.flights.filter(f => f.phase === 'servicing');
-      resolve({
-        parked: arrivals.sort((a, b) => b.arrivalTime.localeCompare(a.arrivalTime))[0].flightId,
-        positions: Object.fromEntries(event.airport.stands.map(s => [s.id, s.position])),
-      });
+      resolve(arrivals.sort((a, b) => b.arrivalTime.localeCompare(a.arrivalTime))[0].flightId);
       socket.close();
     };
   }));
@@ -127,22 +147,30 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates th
   const index = stands.indexOf(row.assignment.stand);
   const busy = stands[(index + 1) % stands.length];
   const free = stands[(index + 4) % stands.length];
-  const bar = page.getByRole('button', { name: `${row.inbound} / ${row.outbound} on ${stands[index]}` }).first();
-  const lane = (id: string) => page.locator(`[data-lane="${id}"]`);
+  const stand = currentBooking(initial, row, 'stand');
+  const truckBooking = currentBooking(initial, row, 'fuel');
+  const bar = card(page, stand);
   const assignment = (kind: string, id: string) => page.getByRole('link', { name: `${row.inbound} ${kind}: ${id}` });
-  const undo: Omit<Move, 'version'>[] = [];
   try {
     await assignment('stand', stands[index]).click();
-    await bar.dragTo(lane(busy));
+    await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    await bar.dragTo(lane(page, busy));
     await expect(page.getByRole('alert')).toContainText(`${busy} is reserved`);
     await expect(bar).toBeVisible();
+    await expect(page.locator('.reservation.blocking')).toHaveCount(1);
     expect((await load()).version).toBe(initial.version);
 
-    await bar.dragTo(lane(free));
+    const write = page.waitForRequest(r => r.method() === 'PATCH');
+    await bar.dragTo(lane(page, free));
+    expect((await write).postDataJSON()).toEqual({
+      bookingId: stand.id, version: initial.version, edit: { type: 'move', steps: 0, resourceId: free },
+    });
     await expect(page.getByRole('status')).toContainText(`to ${free}`);
-    undo.push({ kind: 'stand', flightId: parked, target: stands[index] });
+    await expect(bar).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('alert')).toHaveCount(0);
-    const stale = await request.patch('/api/schedule', { data: { ...undo[0], version: initial.version } });
+    const changed = await load();
+    expect(changed.day!.bookings).toEqual(initial.day!.bookings.map(b => b.id === stand.id ? { ...b, resourceId: free } : b));
+    const stale = await request.patch('/api/schedule', { data: revert(stand, initial.version) });
     expect(stale.status()).toBe(409);
     expect((await stale.json()).conflict.code).toBe('stale');
     await page.getByRole('link', { name: 'Flight Schedule' }).click();
@@ -151,30 +179,20 @@ test('a conflicting drop leaves the schedule intact; a corrected drop updates th
     await expect(assignment('stand', free)).toBeVisible();
 
     await assignment('fuel', row.assignment.fuel).click();
-    const fuel = page.getByRole('button', { name: `${row.inbound} / ${row.outbound} on ${row.assignment.fuel}` }).first();
+    const fuel = card(page, truckBooking);
+    await expect(fuel).toHaveAttribute('aria-pressed', 'true');
     const truck = initial.lanes.fuel[(index + 4) % stands.length];
-    await fuel.dragTo(lane(truck));
+    await fuel.dragTo(lane(page, truck));
     await expect(page.getByRole('status')).toContainText(`to ${truck}`);
-    undo.push({ kind: 'fuel', flightId: parked, target: row.assignment.fuel });
     await page.getByRole('link', { name: 'Flight Schedule' }).click();
     await expect(assignment('fuel', truck)).toBeVisible();
-
-    await page.getByRole('link', { name: 'Live Map' }).click();
-    await page.getByRole('button', { name: new RegExp(`${row.inbound}|${row.outbound}`) }).click();
-    const details = page.getByRole('region', { name: 'Flight details' });
-    await expect(details).toContainText(row.aircraftId);
-    await expect(details.getByText(free, { exact: true })).toBeVisible();
-    await expect(details).toContainText(`${positions[free].x}, ${positions[free].y}`);
+    expect((await load()).day!.bookings).toEqual(changed.day!.bookings.map(b =>
+      b.id === truckBooking.id ? { ...b, resourceId: truck } : b));
   } finally {
-    let version = initial.version + undo.length;
-    for (const change of undo.reverse()) {
-      const response = await request.patch('/api/schedule', { data: { ...change, version: version++ } });
-      expect(response.status()).toBe(200);
-    }
+    await restore(request, [truckBooking, stand]);
   }
 });
 
-// Keep writers in this file: the real simulation and plan are shared across tests.
 test('dispatchers race for one truck, see the rejection and converge after a correction', async ({
   page, browser, baseURL, request,
 }) => {
@@ -182,13 +200,17 @@ test('dispatchers race for one truck, see the rejection and converge after a cor
   const peer = await other.newPage();
   const read = async (): Promise<ScheduleSnapshot> => (await request.get('/api/schedule')).json();
   const initial = await read();
-  const rotations = initial.rows.slice(0, 2);
-  const truck = 'FUEL-A05';
+  const rotations = recentRows(initial).slice(0, 2);
+  const bookings = rotations.map(r => currentBooking(initial, r, 'fuel'));
+  const trucks = initial.lanes.fuel;
+  const index = trucks.indexOf(bookings[0].resourceId);
+  const truck = trucks[(index + 4) % trucks.length];
+  const alternate = trucks[(index + 5) % trucks.length];
   try {
     const clients = [page, peer];
     let release!: () => void;
     const ready = new Promise<void>(resolve => { release = resolve; });
-    const attempts: Move[] = [];
+    const attempts: BookingChange[] = [];
     await Promise.all(clients.map(async (client, i) => {
       await client.goto('/#timeline');
       await client.getByRole('button', { name: 'Fuel trucks' }).click();
@@ -201,52 +223,52 @@ test('dispatchers race for one truck, see the rejection and converge after a cor
         }
         await route.continue();
       });
-      const { inbound, outbound, assignment } = rotations[i];
       const response = client.waitForResponse(r => r.request().method() === 'PATCH');
-      await client.getByRole('button', { name: `${inbound} / ${outbound} on ${assignment.fuel}` }).first()
-        .dragTo(client.locator(`[data-lane="${truck}"]`));
+      await card(client, bookings[i]).dragTo(lane(client, truck));
       return response;
     })).then(results => expect(results.map(r => r.status()).sort()).toEqual([200, 409]));
     expect(attempts.map(m => m.version)).toEqual([initial.version, initial.version]);
+    expect(attempts.map(m => m.bookingId).sort()).toEqual(bookings.map(b => b.id).sort());
     const current = await read();
     expect(current.version).toBe(initial.version + 1);
     expect(current.rejection?.conflict.code).toBe('stale');
-    const assigned = current.rows.slice(0, 2).filter(r => r.assignment.fuel === truck);
+    const assigned = current.day!.bookings.filter(b => b.resourceId === truck && bookings.some(original => original.id === b.id));
     expect(assigned).toHaveLength(1);
     const loser = rotations.find(r => r.flightId !== assigned[0].flightId)!;
     for (const client of clients) {
       await expect(client.getByRole('alert')).toContainText('schedule changed');
-      await expect(client.getByRole('button', { name: new RegExp(`${assigned[0].inbound} .* on ${truck}`) }).first()).toBeVisible();
+      await expect(card(client, assigned[0])).toHaveAccessibleName(new RegExp(`on ${truck}`));
     }
 
     await peer.getByRole('link', { name: 'Flight Schedule' }).click();
     await peer.getByRole('searchbox').fill(loser.inbound);
     await expect(peer.getByRole('table')).toHaveAttribute('aria-rowcount', '2');
-    const bar = page.getByRole('button', { name: `${loser.inbound} / ${loser.outbound} on ${loser.assignment.fuel}` }).first();
-    await bar.dragTo(page.locator(`[data-lane="${truck}"]`));
+    const bar = card(page, currentBooking(initial, loser, 'fuel'));
+    await bar.dragTo(lane(page, truck));
     for (const client of clients) await expect(client.getByRole('alert')).toContainText(`${truck} is reserved`);
     expect((await read()).version).toBe(current.version);
-    await bar.dragTo(page.locator('[data-lane="FUEL-A06"]'));
-    await expect(peer.getByRole('link', { name: `${loser.inbound} fuel: FUEL-A06` })).toBeVisible();
+    await bar.dragTo(lane(page, alternate));
+    await expect(peer.getByRole('link', { name: `${loser.inbound} fuel: ${alternate}` })).toBeVisible();
     await expect(peer.getByRole('searchbox')).toHaveValue(loser.inbound);
     for (const client of clients) await expect(client.getByRole('alert')).toHaveCount(0);
     expect((await read()).version).toBe(initial.version + 2);
   } finally {
     await other.close();
-    for (const row of rotations) {
-      const state = await read();
-      if (state.rows.find(r => r.flightId === row.flightId)!.assignment.fuel === row.assignment.fuel) continue;
-      const response = await request.patch('/api/schedule', { data: {
-        flightId: row.flightId, kind: 'fuel', target: row.assignment.fuel, version: state.version,
-      } });
-      expect(response.status()).toBe(200);
-    }
+    await restore(request, bookings);
   }
 });
 
 test('a dispatcher recovers missed changes on reconnect without losing the virtual viewport', async ({
-  page, browser, baseURL,
+  page, browser, baseURL, request,
 }) => {
+  const load = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
+  const initial = await load();
+  const row = recentRows(initial)[0];
+  const stand = currentBooking(initial, row, 'stand');
+  const tug = currentBooking(initial, row, 'tug');
+  const { stand: stands, tug: tugs } = initial.lanes;
+  const standTarget = stands[(stands.indexOf(stand.resourceId) + 4) % stands.length];
+  const tugTarget = tugs[(tugs.indexOf(tug.resourceId) + 3) % tugs.length];
   const other = await browser.newContext({ baseURL });
   const peer = await other.newPage();
   let disconnect!: () => Promise<void>;
@@ -262,7 +284,9 @@ test('a dispatcher recovers missed changes on reconnect without losing the virtu
     };
   });
   try {
-    await Promise.all([page.goto('/#timeline'), peer.goto('/#schedule')]);
+    await Promise.all([page.goto('/#schedule'), peer.goto('/#schedule')]);
+    await page.getByRole('link', { name: `${row.inbound} stand: ${stand.resourceId}` }).click();
+    await expect(card(page, stand)).toHaveAttribute('aria-pressed', 'true');
     const pane = peer.getByRole('rowgroup');
     await pane.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
     const middle = pane.locator('[aria-rowindex="50002"]');
@@ -270,27 +294,31 @@ test('a dispatcher recovers missed changes on reconnect without losing the virtu
     const worker = peer.workers()[0];
     await disconnect();
     await expect(peer.getByText('Reconnecting…')).toBeVisible();
-    await page.getByLabel('Assigned to').selectOption('A05');
-    await expect(page.getByRole('status')).toContainText('to A05');
+    await page.getByLabel('Assigned to').selectOption(standTarget);
+    await expect(page.getByRole('status')).toContainText(`to ${standTarget}`);
     await page.getByRole('button', { name: 'Tugs' }).click();
-    await page.getByLabel('Assigned to').selectOption('TUG-A04');
-    await expect(page.getByRole('status')).toContainText('to TUG-A04');
+    await expect(card(page, tug)).toHaveAttribute('aria-pressed', 'true');
+    await page.getByLabel('Assigned to').selectOption(tugTarget);
+    await expect(page.getByRole('status')).toContainText(`to ${tugTarget}`);
+    expect((await load()).day!.bookings).toEqual(initial.day!.bookings.map(b => {
+      if (b.id === stand.id) return { ...b, resourceId: standTarget };
+      if (b.id === tug.id) return { ...b, resourceId: tugTarget };
+      return b;
+    }));
     resume();
     await expect(peer.getByText('Reconnecting…')).toHaveCount(0);
     await expect(peer.locator('[aria-busy=false]')).toBeVisible();
     await expect(middle).toBeInViewport();
     expect(peer.workers()[0]).toBe(worker);
     await pane.press('Home');
-    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
-    await expect(peer.getByRole('link', { name: 'BA284 tug: TUG-A04' })).toBeVisible();
+    await expect(peer.getByRole('link', { name: `${row.inbound} stand: ${standTarget}` })).toBeVisible();
+    await expect(peer.getByRole('link', { name: `${row.inbound} tug: ${tugTarget}` })).toBeVisible();
   } finally {
     resume();
     await other.close();
-    await page.getByRole('button', { name: 'Tugs' }).click();
-    await page.getByLabel('Assigned to').selectOption('TUG-A01');
+    await restore(request, [tug, stand]);
     await page.getByRole('button', { name: 'Stands' }).click();
-    await page.getByLabel('Assigned to').selectOption('A01');
-    await expect(page.getByRole('button', { name: /BA284 .* on A01/ }).first()).toBeVisible();
+    await expect(card(page, stand)).toHaveAccessibleName(new RegExp(`on ${stand.resourceId}`));
   }
 });
 
@@ -320,6 +348,13 @@ test('recorded dispatches, utilization and playback stay independent of the live
     await expect.poll(() => events.at(-1)?.plan?.version).toBe(initial.version + 1);
     const changed = events.find(e => e.plan?.version === initial.version + 1)!;
     const before = changed.sequence - 1;
+    // The engine still executes the legacy assignment. Keep the live map
+    // coordinate checks here until individual visits drive the engine.
+    await page.getByRole('button', { name: new RegExp(`${flight.inbound}|${flight.outbound}`) }).click();
+    const liveDetails = page.getByRole('region', { name: 'Flight details' });
+    await expect(liveDetails).toContainText(flight.aircraftId);
+    await expect(liveDetails.getByText(target.id, { exact: true })).toBeVisible();
+    await expect(liveDetails).toContainText(`${target.position.x}, ${target.position.y}`);
     const frames: SimulationFrame[] = await (await request.get(`/api/replay/frames?from=${before}`)).json();
     expect(frames[0].plan?.assignments[flight.id].stand).toBe(origin);
     expect({ ...frames[1], type: 'tick' }).toEqual(changed);
@@ -394,22 +429,30 @@ test('two dispatchers follow the demo from the map to a recorded correction', as
   const peer = await context.newPage();
   const readPlan = async (): Promise<Schedule> => (await request.get('/api/schedule')).json();
   const initial = await readPlan();
+  const row = recentRows(initial)[0];
+  const stand = currentBooking(initial, row, 'stand');
+  const stands = initial.lanes.stand;
+  const index = stands.indexOf(stand.resourceId);
+  const busy = stands[(index + 1) % stands.length];
+  const free = stands[(index + 4) % stands.length];
+  const assignment = (client: Page, id: string) => client.getByRole('link', { name: `${row.inbound} stand: ${id}` });
   try {
     await Promise.all([page.goto('/'), peer.goto('/#schedule')]);
     await page.getByRole('link', { name: 'Explore airfield' }).click();
     await expect(page.getByRole('button', { name: 'Fit airport' })).toBeVisible();
     await page.getByRole('link', { name: 'Flight Schedule' }).click();
     for (const client of [page, peer]) {
-      await client.getByRole('searchbox').fill('BA284');
-      await expect(client.getByRole('link', { name: 'BA284 stand: A01' })).toBeVisible();
+      await client.getByRole('searchbox').fill(row.inbound);
+      await expect(assignment(client, stand.resourceId)).toBeVisible();
     }
-    await page.getByRole('link', { name: 'BA284 stand: A01' }).click();
-    const bar = page.getByRole('button', { name: 'BA284 / BA285 on A01' }).first();
-    await bar.dragTo(page.locator('[data-lane=A02]'));
-    for (const client of [page, peer]) await expect(client.getByRole('alert')).toContainText('A02 is reserved');
-    await bar.dragTo(page.locator('[data-lane=A05]'));
-    await expect(page.getByRole('status')).toContainText('to A05');
-    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
+    await assignment(page, stand.resourceId).click();
+    const bar = card(page, stand);
+    await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    await bar.dragTo(lane(page, busy));
+    for (const client of [page, peer]) await expect(client.getByRole('alert')).toContainText(`${busy} is reserved`);
+    await bar.dragTo(lane(page, free));
+    await expect(page.getByRole('status')).toContainText(`to ${free}`);
+    await expect(assignment(peer, free)).toBeVisible();
     await expect(peer.getByRole('alert')).toHaveCount(0);
     await page.getByRole('link', { name: 'Analytics' }).click();
     const decisions = page.getByRole('region', { name: 'Dispatch decisions' });
@@ -419,27 +462,23 @@ test('two dispatchers follow the demo from the map to a recorded correction', as
     await page.getByRole('link', { name: 'Review dispatch history' }).click();
     const recording: Recording = await (await response).json();
     const correction = recording.actions.at(-1)!;
-    expect(correction).toMatchObject({ move: { target: 'A05' }, rejection: null, version: initial.version + 1 });
+    expect(correction).toMatchObject({
+      move: { bookingId: stand.id, target: free }, rejection: null, version: initial.version + 1,
+    });
     const slider = page.getByRole('slider');
     await slider.press('End');
     if (correction.afterSequence < recording.lastSequence) {
       await page.getByRole('button', { name: 'Previous dispatch' }).click();
     }
     const log = page.getByRole('region', { name: 'Dispatch log' });
-    await expect(log).toContainText('BA284 / BA285 → A05');
+    await expect(log).toContainText(`${row.inbound} / ${row.outbound} → ${free}`);
     await expect(log).toContainText(`Accepted · v${correction.version}`);
     await slider.press('Home');
     await expect(log).toContainText('Frame plan v0');
-    await expect(peer.getByRole('link', { name: 'BA284 stand: A05' })).toBeVisible();
+    await expect(assignment(peer, free)).toBeVisible();
     expect((await readPlan()).version).toBe(correction.version);
   } finally {
     await context.close();
-    const current = await readPlan();
-    if (current.version === initial.version + 1) {
-      const restore = await request.patch('/api/schedule', {
-        data: { flightId: 'F01', kind: 'stand', target: 'A01', version: current.version },
-      });
-      expect(restore.status()).toBe(200);
-    }
+    await restore(request, [stand]);
   }
 });

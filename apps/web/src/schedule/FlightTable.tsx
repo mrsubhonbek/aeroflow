@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronRight, PlaneLanding, PlaneTakeoff, Search } from 'lucide-react';
-import type { Lane, Schedule, ScheduleRow } from '@aeroflow/shared';
+import type { Booking, Lane, Schedule } from '@aeroflow/shared';
 import { rotationAt, visibleRange, type Query, type Request, type Result } from './rotations';
 
 const kinds: Lane[] = ['stand', 'fuel', 'tug'];
@@ -13,7 +13,7 @@ const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
 interface Props {
   schedule: Schedule;
-  open: (row: ScheduleRow, kind: Lane) => void;
+  open: (booking: Booking) => void;
 }
 
 function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array }) {
@@ -71,15 +71,18 @@ function WindowedRows({ schedule, open, order }: Props & { order: Uint32Array })
                   <div role="cell"><strong>{r.inbound}</strong><span>{r.origin} · {clock(r.arrival)}</span></div>
                   <div role="cell"><strong>{r.outbound}</strong><span>{r.destination} · {clock(r.departure)}{overnight && ' +1'}</span></div>
                   <div role="cell">{r.aircraftId}</div>
-                  {kinds.map(kind => (
-                    <div key={kind} role="cell">
-                      {live
-                        ? <a href="#timeline" onClick={() => open(live, kind)} aria-label={`${r.inbound} ${kind}: ${r.assignment[kind]}`}>
-                            {r.assignment[kind]}<ChevronRight />
-                          </a>
-                        : r.assignment[kind]}
-                    </div>
-                  ))}
+                  {kinds.map(kind => {
+                    const booking = r.bookings?.[kind];
+                    return (
+                      <div key={kind} role="cell">
+                        {booking
+                          ? <a href="#timeline" onClick={() => open(booking)} aria-label={`${r.inbound} ${kind}: ${booking.resourceId}`}>
+                              {booking.resourceId}<ChevronRight />
+                            </a>
+                          : r.assignment[kind]}
+                      </div>
+                    );
+                  })}
                   <div role="cell" className={live ? 'operational' : 'forecast'}>{live ? 'Operational' : 'Forecast'}</div>
                 </div>
               );

@@ -1,4 +1,4 @@
-import type { Schedule } from '@aeroflow/shared';
+import type { Booking, Lane, Schedule } from '@aeroflow/shared';
 
 export const total = 100_000;
 
@@ -34,11 +34,20 @@ export function rotationAt(schedule: Schedule, index: number) {
   const arrival = Date.parse(source.arrivalTime) + offset;
   const departure = Date.parse(source.departureTime) + offset;
   const { origin, assignment } = source;
-  if (!cycle) return {
-    arrival, departure, origin, assignment, operational: source,
-    inbound: source.inbound, outbound: source.outbound,
-    destination: source.destination, aircraftId: source.aircraftId,
-  };
+  if (!cycle) {
+    const bookings: Partial<Record<Lane, Booking>> = {};
+    const current = { ...assignment };
+    for (const b of schedule.day?.bookings ?? []) {
+      if (b.flightId !== source.flightId || b.originalArrival !== arrival) continue;
+      bookings[b.kind] = b;
+      current[b.kind] = b.resourceId;
+    }
+    return {
+      arrival, departure, origin, assignment: current, operational: source, bookings,
+      inbound: source.inbound, outbound: source.outbound,
+      destination: source.destination, aircraftId: source.aircraftId,
+    };
+  }
 
   const bank = Math.floor((arrival % 86_400_000) / (cycleSeconds * 1000));
   const carrier = source.inbound.slice(0, 2);

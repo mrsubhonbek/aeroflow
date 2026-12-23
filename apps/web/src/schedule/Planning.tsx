@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, ChartGantt, CircleAlert, CircleCheck } from 'lucide-react';
-import type { Lane, Move, MoveResult, ScheduleRow, ScheduleSnapshot } from '@aeroflow/shared';
+import type { Booking, BookingChange, MoveResult, ScheduleSnapshot } from '@aeroflow/shared';
 import { receive, type Board } from './dispatch';
 import { Timeline } from './Timeline';
 import { FlightTable } from './FlightTable';
@@ -8,9 +8,8 @@ import { total } from './rotations';
 import './schedule.css';
 
 export function Planning({ timeline }: { timeline: boolean }) {
-  const [{ schedule, notice }, setBoard] = useState<Board>({});
+  const [{ schedule, notice, modelTime }, setBoard] = useState<Board>({});
   const [connected, setConnected] = useState(false);
-  const [kind, setKind] = useState<Lane>('stand');
   const [selected, setSelected] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -63,17 +62,18 @@ export function Planning({ timeline }: { timeline: boolean }) {
     };
   }, []);
 
-  function choose(row: ScheduleRow, lane: Lane) {
-    if (row.flightId !== selected || lane !== kind) {
+  function choose(booking: Booking) {
+    if (booking.id !== selected) {
       setBoard(board => board.notice?.error ? board : { ...board, notice: undefined });
+      setSelected(booking.id);
     }
-    setSelected(row.flightId);
-    setKind(lane);
   }
 
-  async function move(row: ScheduleRow, target: string, version: number) {
-    if (!connected || saving || row.assignment[kind] === target) return;
-    const change: Move = { flightId: row.flightId, kind, target, version };
+  async function move(booking: Booking, target: string, version: number) {
+    if (!connected || saving || booking.resourceId === target) return;
+    const change: BookingChange = {
+      bookingId: booking.id, version, edit: { type: 'move', steps: 0, resourceId: target },
+    };
     setSaving(true);
     try {
       const response = await fetch('/api/schedule', {
@@ -82,7 +82,8 @@ export function Planning({ timeline }: { timeline: boolean }) {
       });
       if (!response.ok && response.status !== 409) throw new Error();
       const result: MoveResult = await response.json();
-      const success = `${row.inbound} / ${row.outbound} reassigned from ${row.assignment[kind]} to ${target}.`;
+      const row = result.schedule.rows.find(r => r.flightId === booking.flightId)!;
+      const success = `${row.inbound} / ${row.outbound} reassigned from ${booking.resourceId} to ${target}.`;
       setBoard(board => receive(board, result.schedule, result.conflict ? undefined : success));
     } catch {
       setBoard(board => board.schedule?.version !== version ? board : {
@@ -93,13 +94,17 @@ export function Planning({ timeline }: { timeline: boolean }) {
     }
   }
 
+  const day = schedule?.day;
+  const date = day && new Date(day.start).toLocaleDateString('en-GB', {
+    day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC',
+  });
   return (
     <main className="wrap planning">
       <div className="row planning-heading">
         <div>
           <h1>{timeline ? 'Resource Timeline' : 'Flight Schedule'}</h1>
           {schedule && <p>{timeline
-            ? `Gantt · ${schedule.rows.length} rotations · Repeats every ${schedule.cycleSeconds / 60} min`
+            ? `${date ?? 'Daily view'} · 5 min grid`
             : `${total.toLocaleString('en-US')} rotations · ${schedule.rows.length} operational`} · UTC
             <span className={`sync-state ${connected ? 'good' : 'bad'}`}>
               {connected ? `Live · v${schedule.version}` : 'Reconnecting…'}
@@ -117,8 +122,10 @@ export function Planning({ timeline }: { timeline: boolean }) {
       )}
       {!schedule && <p className="waiting">Connecting to the live schedule…</p>}
       {schedule && (timeline
-        ? <Timeline schedule={schedule} kind={kind} selected={selected} choose={choose}
-            move={move} saving={saving} connected={connected} blocker={notice?.kind === kind ? notice.blocker : undefined} />
+        ? day && modelTime
+          ? <Timeline key={day.start} schedule={schedule} modelTime={modelTime} selected={selected}
+              choose={choose} move={move} saving={saving} connected={connected} blocker={notice?.blocker} />
+          : <p className="waiting" role="alert">Daily reservations are unavailable.</p>
         : <FlightTable schedule={schedule} open={choose} />)}
     </main>
   );

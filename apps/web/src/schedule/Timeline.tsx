@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Fuel, GripVertical, SquareParking, Truck } from 'lucide-react';
-import type { Lane, Schedule, ScheduleRow, Slot } from '@aeroflow/shared';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { Fuel, SquareParking, Truck } from 'lucide-react';
+import type { Booking, Lane, Schedule } from '@aeroflow/shared';
 
 const lanes = [
   { kind: 'stand', name: 'Stands', icon: SquareParking },
@@ -10,52 +10,73 @@ const lanes = [
 
 interface Props {
   schedule: Schedule;
-  kind: Lane;
+  modelTime: string;
   selected: string;
-  choose: (row: ScheduleRow, kind: Lane) => void;
-  move: (row: ScheduleRow, target: string, version: number) => void;
+  choose: (booking: Booking) => void;
+  move: (booking: Booking, target: string, version: number) => void;
   saving: boolean;
   connected: boolean;
   blocker?: string;
-}
-
-// Show both ends of a reservation that crosses the repeating cycle boundary.
-function segments(slot: Slot, cycle: number) {
-  const first = Math.min(slot.duration, cycle - slot.start);
-  const parts = [{ start: slot.start, duration: first }];
-  if (first < slot.duration) parts.push({ start: 0, duration: slot.duration - first });
-  return parts.sort((a, b) => b.duration - a.duration);
 }
 
 function laneAt(event: PointerEvent) {
   return document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-lane]')?.dataset.lane;
 }
 
-export function Timeline({ schedule: latest, selected, kind, choose, move, saving, connected, blocker }: Props) {
+const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
+export function Timeline({ schedule: latest, modelTime, selected, choose, move, saving, connected, blocker }: Props) {
   const [drag, setDrag] = useState<{
-    schedule: Schedule; flightId: string; pointer: number; y: number; delta: number; target?: string;
+    schedule: Schedule; bookingId: string; pointer: number; y: number; delta: number; target?: string;
   }>();
-  // Keep the captured bar mounted and submit the version the dispatcher saw at pickup.
+  // Keep the captured card mounted and submit the version seen at pickup.
   const schedule = drag?.schedule ?? latest;
+  const day = schedule.day!;
+  const now = Date.parse(modelTime);
+  const first = schedule.rows[0];
+  const active = day.bookings.find(b => b.id === selected)
+    ?? day.bookings.find(b => b.kind === 'stand' && b.flightId === first.flightId &&
+      b.originalArrival === Date.parse(first.arrivalTime) && b.end > now)
+    ?? day.bookings.find(b => b.kind === 'stand' && b.end > now)
+    ?? day.bookings[0];
+  const { kind } = active;
+  const cards = day.bookings.filter(b => b.kind === kind);
+  const row = schedule.rows.find(r => r.flightId === active.flightId)!;
+  const Icon = lanes.find(l => l.kind === kind)!.icon;
+  const percent = (ms: number) => `${100 * ms / (day.end - day.start)}%`;
+  const range = (b: Booking) => `${clock(b.start)}${b.start < day.start ? ' (−1d)' : ''} – ${clock(b.end)}${b.end >= day.end ? ' (+1d)' : ''}`;
+  const scroller = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!connected) setDrag(undefined);
   }, [connected]);
-  const scroller = useRef<HTMLDivElement>(null);
-  const row = schedule.rows.find(r => r.flightId === selected) ?? schedule.rows[0];
-  const cycle = schedule.cycleSeconds;
-  const clock = (seconds: number) => new Date(schedule.windows[kind] + seconds * 1000).toISOString().slice(11, 16);
-  const percent = (seconds: number) => `${100 * seconds / cycle}%`;
-  const slot = row.slots[kind];
-  const Icon = lanes.find(l => l.kind === kind)!.icon;
 
-  useEffect(() => {
+  // Centre on entry from Schedule and when switching resource types. A click
+  // on a visible card must not pull the horizontal viewport back to "now".
+  useLayoutEffect(() => {
+    if (active.id !== selected) choose(active);
     const pane = scroller.current!;
-    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]');
-    if (bar && pane.scrollWidth > pane.clientWidth) {
-      const laneWidth = pane.querySelector<HTMLElement>('.lane-name')!.offsetWidth;
-      pane.scrollLeft = bar.offsetLeft + bar.offsetWidth / 2 - (pane.clientWidth - laneWidth) / 2;
-    }
-  }, [kind, selected]);
+    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]')!;
+    const width = pane.clientWidth - pane.querySelector<HTMLElement>('.lane-name')!.offsetWidth;
+    pane.scrollLeft = bar.offsetLeft + (bar.offsetWidth - width) / 2;
+  }, [kind]);
+
+  useLayoutEffect(() => {
+    const pane = scroller.current!;
+    const bar = pane.querySelector<HTMLElement>('[aria-pressed=true]')!;
+    const top = pane.querySelector('.gantt-axis')!.getBoundingClientRect().bottom;
+    const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
+    const rect = bar.getBoundingClientRect();
+    if (rect.top < top) pane.scrollTop += rect.top - top - 8;
+    if (rect.bottom > bottom) pane.scrollTop += rect.bottom - bottom + 8;
+  }, [active.id, active.resourceId]);
+
+  function switchLane(lane: Lane) {
+    const matches = day.bookings.filter(b => b.kind === lane && b.flightId === active.flightId);
+    // At midnight a related operation can be entirely outside the visible day.
+    const distance = (b: Booking) => Math.abs(b.originalArrival - active.originalArrival);
+    choose(matches.reduce((nearest, b) => distance(b) < distance(nearest) ? b : nearest));
+  }
 
   return (
     <section className="planning-panel timeline" aria-label="Resource assignments">
@@ -63,38 +84,54 @@ export function Timeline({ schedule: latest, selected, kind, choose, move, savin
         <div className="lane-picker">
           {lanes.map(lane => (
             <button key={lane.kind} disabled={saving} aria-pressed={kind === lane.kind}
-              onClick={() => choose(row, lane.kind)}><lane.icon />{lane.name}</button>
+              onClick={() => switchLane(lane.kind)}><lane.icon />{lane.name}</button>
           ))}
         </div>
-        <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving assignment…' : 'Drag a flight to another row. Times stay fixed.'}</p>
+        <p>{!connected ? 'Editing paused until reconnected.' : saving ? 'Saving assignment…'
+          : 'Drag between rows to reassign one booking.'}</p>
       </div>
-      <div className="gantt-scroll" ref={scroller}>
-        <div className={`gantt gantt-${kind}`}>
+      <div className="gantt-scroll" ref={scroller} tabIndex={0} role="region" aria-label="Daily bookings">
+        <div className={`gantt gantt-${kind}`} style={{ width: `calc(var(--lane-width) + ${day.intervalCount} * var(--tick))` }}>
           <div className="gantt-axis">
-            <strong>Resource</strong>
-            <div>{Array.from({ length: 9 }, (_, i) => <span key={i}>{clock(i * cycle / 8)}</span>)}</div>
+            <strong>Resource<small>UTC</small></strong>
+            <div className="time-scale">
+              {Array.from({ length: 24 }, (_, hour) => (
+                <div className="hour" key={hour}>
+                  <b>{String(hour).padStart(2, '0')}:00</b>
+                  {Array.from({ length: day.intervalCount / 24 }, (_, minute) => {
+                    const time = clock(day.start + hour * 3600000 + minute * day.stepMs).slice(0, 5);
+                    return <span key={minute} title={time} aria-label={time}>{time.slice(3)}</span>;
+                  })}
+                </div>
+              ))}
+              <b className="day-end">24:00</b>
+            </div>
           </div>
           {schedule.lanes[kind].map(id => (
             <div key={id} data-lane={id} className={`lane ${drag?.target === id ? 'drop-target' : ''}`}>
               <div className="lane-name"><Icon />{id}</div>
               <div className="lane-track">
-                {schedule.rows.map((r, i) => {
-                  if (r.assignment[kind] !== id) return null;
-                  const active = r.flightId === row.flightId;
-                  const dragging = drag?.flightId === r.flightId && Math.abs(drag.delta) > 3;
-                  return segments(r.slots[kind], cycle).map((part, index) => (
-                    <button key={`${r.flightId}-${index}`} disabled={saving || !connected}
-                      aria-label={`${r.inbound} / ${r.outbound} on ${id}`} aria-pressed={active}
-                      className={`reservation hue-${i % 4} ${r.flightId === blocker ? 'blocking' : ''} ${dragging ? 'dragging' : ''}`}
+                {cards.filter(b => b.resourceId === id).map(b => {
+                  const index = schedule.rows.findIndex(r => r.flightId === b.flightId);
+                  const flight = schedule.rows[index];
+                  const label = `${flight.inbound} / ${flight.outbound} on ${id} · ${range(b)} UTC`;
+                  const dragging = drag?.bookingId === b.id && Math.abs(drag.delta) > 3;
+                  const editable = connected && !saving && b.end > now;
+                  const start = Math.max(day.start, b.start);
+                  const end = Math.min(day.end, b.end);
+                  return (
+                    <button key={b.id} data-booking={b.id} aria-label={label} title={label} aria-pressed={active.id === b.id}
+                      className={`reservation hue-${index % 4}${b.id === blocker ? ' blocking' : ''}${dragging ? ' dragging' : ''}`}
+                      data-editable={editable} data-before={b.start < day.start} data-after={b.end > day.end}
                       style={{
-                        left: percent(part.start), width: percent(part.duration),
+                        left: percent(start - day.start), width: percent(end - start),
                         transform: dragging ? `translateY(${drag.delta}px)` : undefined,
                       }}
-                      onClick={() => choose(r, kind)}
+                      onClick={() => choose(b)}
                       onPointerDown={event => {
-                        if (!event.isPrimary || event.button !== 0) return;
+                        if (!editable || !event.isPrimary || event.button !== 0) return;
                         event.currentTarget.setPointerCapture(event.pointerId);
-                        setDrag({ schedule, flightId: r.flightId, pointer: event.pointerId, y: event.clientY, delta: 0 });
+                        setDrag({ schedule, bookingId: b.id, pointer: event.pointerId, y: event.clientY, delta: 0 });
                       }}
                       onPointerMove={event => {
                         if (drag?.pointer !== event.pointerId) return;
@@ -104,17 +141,17 @@ export function Timeline({ schedule: latest, selected, kind, choose, move, savin
                         if (drag?.pointer !== event.pointerId) return;
                         const destination = laneAt(event);
                         setDrag(undefined);
-                        if (destination) {
-                          choose(r, kind);
-                          move(r, destination, schedule.version);
+                        if (destination && Math.abs(event.clientY - drag.y) > 3) {
+                          choose(b);
+                          move(b, destination, schedule.version);
                         }
                       }}
                       onPointerCancel={() => setDrag(undefined)}>
-                      <GripVertical />
-                      <b>{kind === 'tug' ? r.outbound : r.inbound}</b>
-                      <span>{r.origin} → {r.destination}</span>
+                      <b>{kind === 'tug' ? flight.outbound : flight.inbound}</b>
+                      <span>{flight.origin} · {flight.destination}</span>
+                      <small>{clock(b.start)} – {clock(b.end)}</small>
                     </button>
-                  ));
+                  );
                 })}
               </div>
             </div>
@@ -123,10 +160,13 @@ export function Timeline({ schedule: latest, selected, kind, choose, move, savin
       </div>
       <div className="row gantt-foot">
         <strong>{row.inbound} / {row.outbound}</strong>
-        <span>{clock(slot.start)}–{clock(slot.start + slot.duration)} UTC</span>
+        <span>{range(active)} UTC</span>
+        <span className={active.start <= now && active.end > now ? 'good' : ''}>
+          {active.end <= now ? 'Completed' : active.start <= now ? 'Active' : 'Upcoming'}
+        </span>
         <label>Assigned to
-          <select value={row.assignment[kind]} disabled={saving || !connected}
-            onChange={event => move(row, event.target.value, schedule.version)}>
+          <select value={active.resourceId} disabled={saving || !connected || active.end <= now}
+            onChange={event => move(active, event.target.value, schedule.version)}>
             {schedule.lanes[kind].map(id => <option key={id}>{id}</option>)}
           </select>
         </label>

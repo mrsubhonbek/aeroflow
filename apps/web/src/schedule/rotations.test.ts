@@ -21,6 +21,25 @@ const schedule: Schedule = {
 const index = buildIndex(schedule);
 const query: Query = { search: '', scope: 'all', sort: 'arrival', descending: false };
 
+test('only the operational arrival uses its exact booking, never an adjacent visit or the forecast', () => {
+  const originalArrival = Date.parse(first.arrivalTime);
+  const stand = {
+    id: 'current', flightId: first.flightId, originalArrival, kind: 'stand' as const, resourceId: 'A02',
+    start: originalArrival + 780000, end: originalArrival + 2700000,
+  };
+  const day = {
+    start: Date.parse('2026-01-02T00:00:00Z'), end: Date.parse('2026-01-03T00:00:00Z'),
+    stepMs: 300000, intervalCount: 288, bookings: [
+      { ...stand, id: 'later', originalArrival: originalArrival + 4800000, resourceId: 'A01' }, stand,
+    ],
+  };
+  const updated = { ...schedule, day };
+  expect(rotationAt(updated, 0).bookings?.stand).toBe(stand);
+  expect(rotationAt(updated, 0).assignment.stand).toBe('A02');
+  expect(rotationAt(updated, 2)).toEqual(rotationAt(schedule, 2));
+  expect(first.assignment.stand).toBe('A05');
+});
+
 test('only the server cycle is editable; forecast follows the same assignments and UTC offsets', () => {
   expect(rotationAt(schedule, 0).operational).toBe(first);
   const next = rotationAt(schedule, 2);

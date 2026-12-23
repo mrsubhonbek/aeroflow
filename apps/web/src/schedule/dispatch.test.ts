@@ -50,3 +50,18 @@ test('a later simulation window is restored even if the plan version did not cha
   expect(restored.schedule?.windows.stand).toBe(600000);
   expect(receive(restored, snapshot(3))).toBe(restored);
 });
+
+test('heartbeats refresh booking eligibility without reindexing; midnight replaces the day even in the same window', () => {
+  const first = snapshot(1);
+  first.day = { start: 0, end: 86400000, stepMs: 300000, intervalCount: 288, bookings: [] };
+  first.modelTime = '1970-01-01T23:59:40Z';
+  const board = receive({}, first);
+  const later = receive(board, { ...first, modelTime: '1970-01-01T23:59:50Z' });
+  expect(later.schedule).toBe(board.schedule);
+  expect(later.modelTime).toBe('1970-01-01T23:59:50Z');
+  const midnight = receive(later, {
+    ...first, modelTime: '1970-01-02T00:00:00Z', day: { ...first.day, start: 86400000, end: 172800000 },
+  });
+  expect(midnight.schedule?.day?.start).toBe(86400000);
+  expect(receive(midnight, first)).toBe(midnight);
+});

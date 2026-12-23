@@ -35,7 +35,9 @@ test('scrolls from the actual first arrival to the last forecast with a bounded 
 });
 
 test('worker filters and sorts the full data, latest input wins and operational links open the right lane', async ({ page }) => {
+  const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#schedule');
+  const schedule: Schedule = await (await response).json();
   const table = page.getByRole('table');
   await expect(table).toBeVisible();
   const workers = page.workers();
@@ -63,6 +65,92 @@ test('worker filters and sorts the full data, latest input wins and operational 
   });
   await first.getByRole('link', { name: /BA284 fuel:/ }).click();
   await expect(page.getByRole('button', { name: 'Fuel trucks' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('button', { name: /BA284 \/ BA285/ }).first()).toHaveAttribute('aria-pressed', 'true');
+  const row = schedule.rows.find(r => r.inbound === 'BA284')!;
+  const fuel = schedule.day!.bookings.find(b =>
+    b.flightId === row.flightId && b.originalArrival === Date.parse(row.arrivalTime) && b.kind === 'fuel')!;
+  const selected = page.locator(`[data-booking="${fuel.id}"]`);
+  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  await expect(selected).toHaveAccessibleName(/BA284 \/ BA285/);
+  await expect(selected).toBeInViewport({ ratio: 0.99 });
+  await expect(page.getByLabel('Assigned to')).toHaveValue(fuel.resourceId);
   await expect.poll(() => page.workers().length).toBe(0);
+});
+
+test('daily timeline covers 288 UTC cells, clips midnight and selects exact cards after scrolling', async ({ page }) => {
+  const response = page.waitForResponse('**/api/schedule');
+  await page.goto('/#timeline');
+  const schedule: Schedule = await (await response).json();
+  const day = schedule.day!;
+  const pane = page.getByRole('region', { name: 'Daily bookings' });
+  const ticks = pane.locator('.time-scale span');
+  await expect(ticks).toHaveCount(288);
+  expect(await ticks.evaluateAll(nodes => nodes.map(n => n.getAttribute('title')))).toEqual(
+    Array.from({ length: 288 }, (_, i) => new Date(i * 300000).toISOString().slice(11, 16)));
+  await expect(pane.getByText('24:00', { exact: true })).toBeVisible();
+  const stands = day.bookings.filter(b => b.kind === 'stand');
+  expect(stands.filter(b => b.start >= day.start)).toHaveLength(144);
+  const before = stands.find(b => b.start < day.start)!;
+  const noon = day.start + 12 * 3600000;
+  const middle = stands.find(b => Math.abs((b.start + b.end) / 2 - noon) < 300000)!;
+  const after = stands.find(b => b.end > day.end)!;
+  const card = (id: string) => pane.locator(`[data-booking="${id}"]`);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const [part, booking] of [[0, before], [0.5, middle], [1, after]] as const) {
+      await pane.evaluate((el, part) => { el.scrollLeft = (el.scrollWidth - el.clientWidth) * part; }, part);
+      const current = card(booking.id);
+      await current.click();
+      await expect(current).toHaveAttribute('aria-pressed', 'true');
+      await expect(pane.locator('[aria-pressed=true]')).toHaveCount(1);
+      await expect(page.getByLabel('Assigned to')).toHaveValue(booking.resourceId);
+      const foot = page.locator('.gantt-foot');
+      for (const time of [booking.start, booking.end]) {
+        await expect(foot).toContainText(new Date(time).toISOString().slice(11, 19));
+      }
+      if (part !== 0.5) await expect(foot).toContainText(part === 0 ? '−1d' : '+1d');
+      if (part === 0) await expect(page.getByLabel('Assigned to')).toBeDisabled();
+      const position = await pane.evaluate(el => ({
+        left: el.scrollLeft, limit: el.scrollWidth - el.clientWidth,
+        label: el.querySelector('.lane-name')!.getBoundingClientRect().left - el.getBoundingClientRect().left,
+      }));
+      expect(position.label).toBeCloseTo(0, 0);
+      expect(Math.abs(position.left - part * position.limit)).toBeLessThan(2);
+    }
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const sticky = await pane.evaluate(el => ({
+      top: el.querySelector('.gantt-axis')!.getBoundingClientRect().top - el.getBoundingClientRect().top,
+      scroll: el.scrollTop,
+    }));
+    expect(sticky.scroll).toBeGreaterThan(0);
+    expect(sticky.top).toBeCloseTo(0, 0);
+    await expect(ticks.last()).toBeInViewport({ ratio: 0.99 });
+  }
+  for (const [name, kind] of [['Stands', 'stand'], ['Fuel trucks', 'fuel'], ['Tugs', 'tug']] as const) {
+    await page.getByRole('button', { name }).click();
+    const bookings = day.bookings.filter(b => b.kind === kind);
+    const bars = pane.locator('[data-booking]');
+    await expect(bars).toHaveCount(bookings.length);
+    await expect(bars.locator('svg')).toHaveCount(0);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const { tick, geometry } = await pane.evaluate(el => {
+        const tick = el.querySelector('.time-scale span')!.getBoundingClientRect();
+        const geometry = Array.from(el.querySelectorAll('[data-booking]'), node => {
+          const rect = node.getBoundingClientRect();
+          return { id: node.getAttribute('data-booking'), x: rect.x - tick.x, width: rect.width };
+        });
+        return { tick: tick.width, geometry };
+      });
+      expect(tick).toBeGreaterThan(0);
+      expect(new Set(geometry.map(g => g.id)).size).toBe(bookings.length);
+      for (const g of geometry) {
+        const b = bookings.find(b => b.id === g.id)!;
+        const left = Math.max(day.start, b.start) - day.start;
+        const right = Math.min(day.end, b.end) - day.start;
+        expect(Math.abs(g.x - tick * left / 300000)).toBeLessThan(0.1);
+        expect(Math.abs(g.width - tick * (right - left) / 300000)).toBeLessThan(0.1);
+      }
+    }
+  }
 });
