@@ -34,12 +34,21 @@ export type BookingEdit =
   | { type: 'move'; steps: number; resourceId?: string }
   | { type: 'resize'; edge: 'start' | 'end'; steps: number };
 
+export interface BookingChange {
+  bookingId: string;
+  version: number;
+  edit: BookingEdit;
+}
+
 export interface Move {
   flightId: string;
   kind: Lane;
   target: string;
   version: number;
 }
+
+// The server enriches a point edit with the fields read by existing clients.
+export type Dispatch = Move | (Move & BookingChange);
 
 // Half-open reservation, in seconds from the start of the repeating cycle.
 export interface Slot {
@@ -59,6 +68,9 @@ export interface ScheduleRow extends Pick<FlightState, 'flightId' | 'arrivalTime
 
 export interface Schedule {
   version: number;
+  // Absent from legacy cycle-only schedules.
+  modelTime?: string;
+  day?: BookingDay;
   // UTC epoch milliseconds of the first grid line for each type of resource.
   windows: Record<Lane, number>;
   cycleSeconds: number;
@@ -67,14 +79,15 @@ export interface Schedule {
 }
 
 export interface Conflict {
-  code: 'stale' | 'overlap';
+  code: 'stale' | 'overlap' | 'infeasible';
   message: string;
   blockingFlightId?: string;
+  blockingBookingId?: string;
 }
 
 export interface ScheduleSnapshot extends Schedule {
   // Only the latest rejection of the current plan; an accepted move supersedes it.
-  rejection?: { id: string; move: Move; conflict: Conflict };
+  rejection?: { id: string; move: Dispatch; conflict: Conflict };
 }
 
 export interface MoveResult {

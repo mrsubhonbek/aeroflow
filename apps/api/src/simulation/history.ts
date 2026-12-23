@@ -1,6 +1,7 @@
 import type { Airport, Plan, SimulationEvent } from '@aeroflow/shared';
 import type { Pool, PoolClient } from 'pg';
-import { initialPlan, scheduleFor } from './allocations';
+import { initialPlan } from './allocations';
+import { dailyScheduleFor } from './dispatch';
 import { demo } from './demo';
 import { nextFrame } from './engine';
 
@@ -35,7 +36,7 @@ export async function loadSchedule(client: PoolClient) {
   `);
   const { airport, frame } = rows[0];
   const plan = await latestPlan(client, airport);
-  return { airport, frame, plan, schedule: scheduleFor(airport, frame, plan) };
+  return { airport, frame, plan, schedule: dailyScheduleFor(airport, frame, plan) };
 }
 
 export async function restore(db: Pool) {

@@ -69,7 +69,7 @@ export function overlap(a: Slot, b: Slot, cycle: number) {
 }
 
 export function validMove(input: unknown, schedule: Schedule): input is Move {
-  if (!input || typeof input !== 'object') return false;
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 4) return false;
   const { flightId, kind, target, version } = input as Move;
   return Number.isSafeInteger(version) && version >= 0
     && (kind === 'stand' || kind === 'fuel' || kind === 'tug')
@@ -77,10 +77,12 @@ export function validMove(input: unknown, schedule: Schedule): input is Move {
     && schedule.rows.some(row => row.flightId === flightId);
 }
 
+export const staleVersion = {
+  code: 'stale', message: 'The schedule changed. Latest assignments loaded. Check the new plan and try again.',
+} as const;
+
 export function conflictFor(schedule: Schedule, move: Move): MoveResult['conflict'] {
-  if (move.version !== schedule.version) {
-    return { code: 'stale', message: 'The schedule changed. Latest assignments loaded. Check the new plan and try again.' };
-  }
+  if (move.version !== schedule.version) return staleVersion;
   const { flightId, kind, target } = move;
   const row = schedule.rows.find(r => r.flightId === flightId)!;
   for (const other of schedule.rows) {

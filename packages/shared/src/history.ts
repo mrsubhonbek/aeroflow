@@ -1,5 +1,5 @@
 import type { Airport } from './simulation';
-import type { Conflict, Move } from './schedule';
+import type { Conflict, Dispatch } from './schedule';
 
 export interface Utilization {
   id: string;
@@ -16,13 +16,13 @@ export interface Analytics {
   fuel: Utilization[];
   tugs: Utilization[];
   accepted: number;
-  rejected: Record<Conflict['code'], number>;
+  rejected: Record<'overlap' | 'stale', number>;
 }
 
 export interface RecordedAction {
   afterSequence: number;
   version: number;
-  move: Move;
+  move: Dispatch;
   rejection: Conflict['code'] | null;
 }
 

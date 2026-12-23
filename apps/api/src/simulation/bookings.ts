@@ -14,6 +14,11 @@ function baseBooking(plan: Plan, flightId: string, originalArrival: number, kind
   };
 }
 
+export function bookingFor(plan: Plan, rotation: Pick<Booking, 'flightId' | 'originalArrival'>, kind: Lane) {
+  const base = baseBooking(plan, rotation.flightId, rotation.originalArrival, kind);
+  return plan.bookingOverrides?.[base.id] ?? base;
+}
+
 // Keep full intervals: adjacent windows must see the same crossing booking.
 export function bookingsBetween(airport: Airport, plan: Plan, from: number, to: number): Booking[] {
   if (from >= to) return [];
