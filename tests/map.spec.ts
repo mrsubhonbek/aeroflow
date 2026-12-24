@@ -624,6 +624,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
     const bar = card(page, b);
     await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
     await expect(bar).toBeInViewport({ ratio: 0.99 });
+    const originalLabel = await bar.getAttribute('aria-label');
     const rect = (await bar.boundingBox())!;
     const tick = (await pane.locator('.time-scale span').first().boundingBox())!.width;
     const height = (await pane.locator('[data-lane]').first().boundingBox())!.height;
@@ -643,6 +644,13 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
     if (result !== 'noop') {
       await expect(bar).toHaveClass(/dragging/);
       await expect(page.locator('.gantt-foot')).toContainText('Preview');
+      const base = initial.visitTimes![`${stand.flightId}:${stand.originalArrival}`];
+      const confirmed = expected.get(stand.id)!;
+      const delta = b.kind === 'stand' ? dx * initial.day!.stepMs : 0;
+      const arrival = base.arrival + confirmed.start - stand.start + (zone === 'end' ? 0 : delta);
+      const departure = base.departure + confirmed.end - stand.end + (zone === 'start' ? 0 : delta);
+      const info = await page.locator('.visit-info').innerText();
+      for (const ms of [arrival, departure]) expect(info).toContain(`${new Date(ms).toISOString().slice(11, 19)} UTC`);
       const box = (await bar.boundingBox())!;
       const shift = result === 'scroll' || zone === 'end' ? 0 : dx * tick;
       expect(box.x).toBeCloseTo(rect.x + shift, 0);
@@ -655,6 +663,7 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
     if (result === 'cancel' || result === 'outside' || result === 'noop') {
       await page.mouse.up();
       await expect(bar).not.toHaveClass(/dragging/);
+      await expect(bar).toHaveAttribute('aria-label', originalLabel!);
       await expect(page.locator('.gantt-foot')).not.toContainText('Preview');
       expect(patches).toHaveLength(count);
       return;
@@ -778,6 +787,12 @@ test.describe('touch timeline', () => {
     await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
     await bar.tap();
     await expect(bar).toHaveAttribute('aria-pressed', 'true');
+    const visit = initial.visitTimes![`${tug.flightId}:${tug.originalArrival}`];
+    const info = page.locator('.visit-info');
+    await expect(info).toContainText(`Arrival EK018 from DXB ${new Date(visit.arrival).toISOString().slice(11, 19)} UTC`);
+    await expect(info).toContainText(`Departure EK019 to MAN ${new Date(visit.departure).toISOString().slice(11, 19)} UTC`);
+    const selected = await info.innerText();
+    expect(patches).toHaveLength(0);
     const pane = page.getByRole('region', { name: 'Daily bookings' });
     const left = await pane.evaluate(el => el.scrollLeft);
     const session = await page.context().newCDPSession(page);
@@ -790,6 +805,7 @@ test.describe('touch timeline', () => {
       await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
       await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 60 * steps, y }] });
       await expect(bar).toHaveClass(/dragging/);
+      expect(await info.innerText()).toBe(selected);
       if (action === 'cancel') {
         expect((await bar.boundingBox())!.width).toBeCloseTo(box.width + 60, 0);
         await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
@@ -802,6 +818,7 @@ test.describe('touch timeline', () => {
         expect(patches.at(-1)).toEqual({ bookingId: tug.id, version, edit: { type: 'move', steps } });
       }
       expect(await pane.evaluate(el => el.scrollLeft)).toBe(left);
+      expect(await info.innerText()).toBe(selected);
     }
     await session.detach();
     expect(patches).toHaveLength(2);

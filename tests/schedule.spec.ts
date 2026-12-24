@@ -1,6 +1,95 @@
 import { expect, test, type Route } from '@playwright/test';
 import type { Schedule, ScheduleSnapshot } from '@aeroflow/shared';
 
+const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
+test('timeline shows the selected visit, not the current rotation or booking times', async ({ page }) => {
+  const writes: string[] = [];
+  page.on('request', r => { if (r.method() === 'PATCH') writes.push(r.url()); });
+  let send!: (schedule: Schedule) => void;
+  await page.routeWebSocket('**/ws/schedule', socket => {
+    send = schedule => socket.send(JSON.stringify(schedule));
+  });
+  const response = page.waitForResponse('**/api/schedule');
+  await page.goto('/#timeline');
+  const schedule: Schedule = await (await response).json();
+  const day = schedule.day!;
+  const arrival = day.start + (7 * 3600 + 58 * 60 + 10) * 1000;
+  const stand = (time: number) => page.locator(`[data-booking="F01:stand:${time}"]`);
+  const current = stand(arrival);
+  const next = stand(arrival + schedule.cycleSeconds * 1000);
+  const foot = page.locator('.gantt-foot');
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await current.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+    await current.click();
+    const text = (await current.innerText()).replace(/\s+/g, ' ');
+    expect(text).toBe('ARR BA284 LHR 07:58:10 DEP BA285 JFK 08:46:10');
+    await expect(foot).toContainText('Arrival BA284 from LHR 07:58:10 UTC');
+    await expect(foot).toContainText('Departure BA285 to JFK 08:46:10 UTC');
+    await expect(foot).toContainText('Booking 08:06:10 – 08:38:10 UTC');
+    await expect(foot).toContainText('Status');
+    await next.press('Enter');
+    await expect(next).toHaveAttribute('aria-pressed', 'true');
+    await expect(foot).toContainText('Arrival BA284 from LHR 09:18:10 UTC');
+    await expect(foot).toContainText('Departure BA285 to JFK 10:06:10 UTC');
+    await current.press('Space');
+    for (const [name, text, interval] of [
+      ['Fuel trucks', 'BA284 LHR BA285 JFK', '08:05:10 – 08:23:10'],
+      ['Tugs', 'BA285', '08:35:10 – 08:39:10'],
+    ]) {
+      await page.getByRole('button', { name }).click();
+      const selected = page.locator('[data-booking][aria-pressed=true]');
+      expect((await selected.innerText()).replace(/\s+/g, ' ')).toBe(text);
+      await expect(foot).toContainText('Arrival BA284 from LHR 07:58:10 UTC');
+      await expect(foot).toContainText('Departure BA285 to JFK 08:46:10 UTC');
+      await expect(foot).toContainText(`Booking ${interval} UTC`);
+      await expect(selected).toHaveAccessibleName(/Arrival BA284 from LHR 07:58:10 UTC · Departure BA285 to JFK 08:46:10 UTC/);
+    }
+    await page.getByRole('button', { name: 'Stands' }).click();
+  }
+  const visitTimes = { ...schedule.visitTimes };
+  delete visitTimes[`F01:${arrival}`];
+  send({ ...schedule, version: schedule.version + 1, visitTimes });
+  await expect(foot).toContainText('Arrival BA284 from LHR Time unavailable');
+  await expect(foot).toContainText('Departure BA285 to JFK Time unavailable');
+  await expect(current).toHaveAccessibleName(/Arrival BA284 from LHR Time unavailable/);
+  await expect(foot).toContainText('Booking 08:06:10 – 08:38:10 UTC');
+  expect(writes).toEqual([]);
+});
+
+test('a visit spanning midnight shows the day offset relative to the displayed UTC grid', async ({ page }) => {
+  let send!: (schedule: Schedule) => void;
+  await page.routeWebSocket('**/ws/schedule', socket => {
+    send = schedule => socket.send(JSON.stringify(schedule));
+  });
+  const response = page.waitForResponse('**/api/schedule');
+  await page.goto('/#timeline');
+  const schedule: Schedule = await (await response).json();
+  const day = schedule.day!;
+  const ms = day.end - day.start;
+  const late = day.bookings.find(b => b.kind === 'stand' && b.end > day.end)!;
+  const key = `${late.flightId}:${late.originalArrival}`;
+  const times = schedule.visitTimes![key];
+  const card = page.locator(`[data-booking="${late.id}"]`);
+  const foot = page.locator('.visit-info');
+  await card.click();
+  await expect(foot).toContainText(`${clock(times.departure)} (+1d) UTC`);
+  await expect(card).toHaveAccessibleName(/\(\+1d\) UTC/);
+  // The next day's first clipped booking is the same visit, not the next rotation.
+  const bookings = day.bookings.filter(b => b.end > day.end);
+  const visitTimes = Object.fromEntries(bookings.map(b => {
+    const key = `${b.flightId}:${b.originalArrival}`;
+    return [key, schedule.visitTimes![key]];
+  }));
+  send({ ...schedule, modelTime: new Date(day.end).toISOString(), visitTimes,
+    day: { ...day, start: day.end, end: day.end + ms, bookings } });
+  await expect(foot).toContainText(`${clock(times.arrival)} (−1d) UTC`);
+  await expect(foot).toContainText(`${clock(times.departure)} UTC`);
+  await expect(card).toHaveAccessibleName(/Arrival .* \(−1d\) UTC · Departure/);
+  await expect(page.locator('.booking-range')).toContainText(`${clock(late.start)} (−1d) – ${clock(late.end)} UTC`);
+});
+
 test('a clock update cancels a held diagonal drag instead of silently reassigning an active booking', async ({ page }) => {
   const writes: string[] = [];
   page.on('request', r => { if (r.method() === 'PATCH') writes.push(r.url()); });
@@ -96,7 +185,7 @@ test('timeline locks the cards while a booking is being saved', async ({ page })
 
 for (const [gesture, steps, rows, first] of [
   ['horizontal', 1, 0, 'HTTP'], ['vertical', 0, 4, 'WS'], ['diagonal', 1, 4, 'HTTP'],
-  ['resize', -1, 0, 'WS'], ['overlap', 1, 1, '409'], ['offline', 1, 0, 'abort'],
+  ['resize', -1, 0, 'WS'], ['resize end', 1, 0, 'HTTP'], ['overlap', 1, 1, '409'], ['offline', 1, 0, 'abort'],
 ] as const) {
   test(`timeline holds every frame until confirmation: ${gesture}, ${first} first`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1040 });
@@ -117,8 +206,15 @@ for (const [gesture, steps, rows, first] of [
     const box = (await bar.boundingBox())!;
     const tick = (await page.locator('.time-scale span').first().boundingBox())!.width;
     const height = (await page.locator('[data-lane]').first().boundingBox())!.height;
-    const resize = gesture === 'resize';
-    const x = box.x + (resize ? 3 : box.width / 2), y = box.y + box.height / 2;
+    const edge = gesture === 'resize' ? 'start' : gesture === 'resize end' ? 'end' : undefined;
+    const x = box.x + (edge === 'start' ? 3 : edge === 'end' ? box.width - 3 : box.width / 2);
+    const y = box.y + box.height / 2;
+    const key = `${stand.flightId}:${stand.originalArrival}`;
+    const times = schedule.visitTimes![key];
+    const delta = steps * day.stepMs;
+    const start = stand.start + (edge === 'end' ? 0 : delta);
+    const end = stand.end + (edge === 'start' ? 0 : delta);
+    const updated = { arrival: times.arrival + (start - stand.start), departure: times.departure + (end - stand.end) };
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + steps * tick, y + rows * height);
@@ -129,10 +225,13 @@ for (const [gesture, steps, rows, first] of [
     const capture = await page.evaluateHandle(id => {
       const read = () => {
         const grid = document.querySelector('.gantt-scroll')!.getBoundingClientRect();
-        const rect = document.querySelector(`[data-booking="${id}"]`)!.getBoundingClientRect();
+        const card = document.querySelector<HTMLElement>(`[data-booking="${id}"]`)!;
+        const rect = card.getBoundingClientRect();
         return {
           x: rect.x - grid.x, y: rect.y - grid.y, width: rect.width,
-          time: document.querySelector('.gantt-foot span')!.textContent,
+          time: document.querySelector('.gantt-foot .booking-range')!.textContent,
+          visit: document.querySelector('.gantt-foot .visit-info')!.textContent,
+          card: card.innerText,
           resource: document.querySelector<HTMLSelectElement>('.gantt-foot select')!.value,
         };
       };
@@ -150,7 +249,7 @@ for (const [gesture, steps, rows, first] of [
     await page.mouse.up();
     await expect.poll(() => patches.length).toBe(1);
     const resourceId = schedule.lanes.stand[schedule.lanes.stand.indexOf(stand.resourceId) + rows];
-    const edit = resize ? { type: 'resize', edge: 'start', steps }
+    const edit = edge ? { type: 'resize', edge, steps }
       : { type: 'move', steps, ...(rows ? { resourceId } : {}) };
     expect(patches[0].request().postDataJSON()).toEqual({ bookingId: stand.id, version: schedule.version, edit });
     await expect(bar).not.toHaveClass(/dragging/);
@@ -165,6 +264,11 @@ for (const [gesture, steps, rows, first] of [
     await expect.poll(() => capture.evaluate(c => c.frames.length)).toBeGreaterThan(5);
     const preview = await capture.evaluate(c => c.preview);
     expect(preview.resource).toBe(resourceId);
+    expect(preview.time).toContain(`${clock(start)} – ${clock(end)} UTC`);
+    for (const time of [updated.arrival, updated.departure]) {
+      expect(preview.visit).toContain(`${clock(time)} UTC`);
+      expect(preview.card).toContain(clock(time));
+    }
 
     const patch = patches[0];
     if (first === 'abort' || first === '409') {
@@ -178,11 +282,15 @@ for (const [gesture, steps, rows, first] of [
       await expect(page.getByRole('alert')).toContainText(first === 'abort' ? 'Could not confirm' : 'Already reserved');
       await expect(page.getByLabel('Assigned to')).toHaveValue(stand.resourceId);
       expect((await bar.boundingBox())!.x).toBeCloseTo(box.x, 1);
+      for (const time of [times.arrival, times.departure]) {
+        await expect(page.locator('.visit-info')).toContainText(`${clock(time)} UTC`);
+        expect(await bar.innerText()).toContain(clock(time));
+      }
     } else {
-      const saved = { ...stand, resourceId, start: stand.start + steps * day.stepMs,
-        end: resize ? stand.end : stand.end + steps * day.stepMs };
-      const plan = (version: number, resourceId: string) => ({ ...ticked, version, rejection: undefined,
-        day: { ...day, bookings: day.bookings.map(b => b.id === saved.id ? { ...saved, resourceId } : b) } });
+      const plan = (version: number, resourceId: string, shift = 0) => ({ ...ticked, version, rejection: undefined,
+        visitTimes: { ...schedule.visitTimes, [key]: { arrival: updated.arrival + shift, departure: updated.departure + shift } },
+        day: { ...day, bookings: day.bookings.map(b => b.id === stand.id
+          ? { ...stand, resourceId, start: start + shift, end: end + shift } : b) } });
       const confirmed = plan(schedule.version + 1, resourceId);
       if (first === 'WS') send(confirmed);
       else await patch.fulfill({ json: { schedule: confirmed } });
@@ -190,13 +298,20 @@ for (const [gesture, steps, rows, first] of [
       expect(await capture.evaluate(c => c.read())).toEqual(preview);
       if (first === 'WS') {
         // A second dispatcher changes the same booking before our HTTP reply.
-        send(plan(confirmed.version + 1, 'A07'));
+        send(plan(confirmed.version + 1, 'A07', day.stepMs));
         await expect(page.getByLabel('Assigned to')).toHaveValue('A07');
+        await expect(page.locator('.visit-info')).toContainText(`${clock(updated.arrival + day.stepMs)} UTC`);
         await patch.fulfill({ json: { schedule: confirmed } });
       } else send(confirmed);
     }
     await expect(bar.locator('.booking-status .lucide-pencil')).toBeVisible();
-    if (first === 'WS') await expect(page.getByLabel('Assigned to')).toHaveValue('A07');
+    if (first === 'WS') {
+      await expect(page.getByLabel('Assigned to')).toHaveValue('A07');
+      for (const time of [updated.arrival, updated.departure]) {
+        await expect(page.locator('.visit-info')).toContainText(`${clock(time + day.stepMs)} UTC`);
+        expect(await bar.innerText()).toContain(clock(time + day.stepMs));
+      }
+    }
     for (const frame of await capture.evaluate(c => c.frames)) expect(frame).toEqual(preview);
     expect(patches).toHaveLength(1);
   });
@@ -318,6 +433,7 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
   const after = stands.find(b => b.end > day.end)!;
   const card = (id: string) => pane.locator(`[data-booking="${id}"]`);
   for (const width of [1440, 390]) {
+    heartbeat();
     await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     for (const [part, booking] of [[0, before], [0.5, middle], [1, after]] as const) {
@@ -371,17 +487,32 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
           const rect = node.getBoundingClientRect();
           const icon = node.querySelector('.booking-status svg')!;
           const mark = icon.getBoundingClientRect();
+          const text = node.querySelector('.booking-flights')!.getBoundingClientRect();
+          const lines = Array.from(node.querySelectorAll('.booking-flights > span'), span => span.getBoundingClientRect());
           return {
             id: node.getAttribute('data-booking'), x: rect.x - tick.x, width: rect.width,
             icon: icon.getAttribute('class'), pointer: getComputedStyle(icon).pointerEvents,
             markX: mark.x - rect.x, markWidth: mark.width,
             title: node.getAttribute('title'), label: node.getAttribute('aria-label'),
+            fits: node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight &&
+              (rect.width < 40 ? !text.width : text.width > 0 && (text.left >= mark.right || text.top >= mark.bottom)) &&
+              (rect.width < 68 || lines[0].bottom <= lines[1].top),
           };
         });
         return { tick: tick.width, geometry };
       });
       expect(tick).toBeGreaterThan(0);
       expect(new Set(geometry.map(g => g.id)).size).toBe(bookings.length);
+      expect(geometry.filter(g => !g.fits)).toEqual([]);
+      const stamp = (ms: number) => clock(ms) + (ms < day.start ? ' (−1d)' : ms >= day.end ? ' (+1d)' : '');
+      expect(geometry.filter(g => {
+        const b = bookings.find(b => b.id === g.id)!;
+        const row = schedule.rows.find(r => r.flightId === b.flightId)!;
+        const times = schedule.visitTimes![`${b.flightId}:${b.originalArrival}`];
+        return !g.label?.includes(`Arrival ${row.inbound} from ${row.origin} ${stamp(times.arrival)} UTC`) ||
+          !g.label.includes(`Departure ${row.outbound} to ${row.destination} ${stamp(times.departure)} UTC`) ||
+          !g.label.includes(`${stamp(b.start)} – ${stamp(b.end)} UTC`);
+      })).toEqual([]);
       for (const g of geometry) {
         const b = bookings.find(b => b.id === g.id)!;
         const left = Math.max(day.start, b.start) - day.start;

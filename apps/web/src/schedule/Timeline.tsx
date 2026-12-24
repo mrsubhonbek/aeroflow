@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Fuel, Lock, MoveVertical, Pencil, SquareParking, Truck } from 'lucide-react';
-import type { Booking, BookingEdit, Lane, Schedule } from '@aeroflow/shared';
+import type { Booking, BookingEdit, Lane, Schedule, ScheduleRow } from '@aeroflow/shared';
 import { previewEdit, zoneAt, type Zone } from './gesture';
 
 const lanes = [
@@ -80,12 +80,33 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
     ?? day.bookings.find(b => b.kind === 'stand' && b.end > now)
     ?? day.bookings[0];
   const kind = outside ?? active.kind;
-  const cards = day.bookings.filter(b => b.kind === kind).map(b => b.id === submitted?.id ? submitted : b);
   const displayed = preview?.booking ?? submitted ?? active;
+  // Both preview and pending are relative to the confirmed stand, never to the
+  // substituted card. Equipment edits leave the aircraft's times untouched.
+  const original = (preview || submitted) && displayed.kind === 'stand'
+    ? day.bookings.find(b => b.id === displayed.id) : undefined;
+  const cards = day.bookings.filter(b => b.kind === kind).map(b => b.id === submitted?.id ? submitted : b);
   const row = schedule.rows.find(r => r.flightId === displayed.flightId)!;
   const Icon = lanes.find(l => l.kind === kind)!.icon;
   const percent = (ms: number) => `${100 * ms / (day.end - day.start)}%`;
-  const range = (b: Booking) => `${clock(b.start)}${b.start < day.start ? ' (−1d)' : ''} – ${clock(b.end)}${b.end >= day.end ? ' (+1d)' : ''}`;
+  const offset = (ms: number) => ms < day.start ? '−1d' : ms >= day.end ? '+1d' : '';
+  const time = (ms: number) => `${clock(ms)}${offset(ms) ? ` (${offset(ms)})` : ''}`;
+  const range = (b: Booking) => `${time(b.start)} – ${time(b.end)} UTC`;
+  const flightTime = (ms?: number) => ms === undefined ? 'Time unavailable' : `${time(ms)} UTC`;
+  const compactTime = (ms?: number) => ms === undefined ? '—' : <>{clock(ms)}{offset(ms) && <sup>{offset(ms)}</sup>}</>;
+
+  function visitFor(b: Booking, flight: ScheduleRow) {
+    const visit = schedule.visitTimes?.[`${b.flightId}:${b.originalArrival}`];
+    const base = original?.id === b.id ? original : b;
+    const arrival = visit && visit.arrival + (b.start - base.start);
+    const departure = visit && visit.departure + (b.end - base.end);
+    return {
+      arrival, departure,
+      inbound: `Arrival ${flight.inbound} from ${flight.origin} ${flightTime(arrival)}`,
+      outbound: `Departure ${flight.outbound} to ${flight.destination} ${flightTime(departure)}`,
+    };
+  }
+  const selectedVisit = visitFor(displayed, row);
   const scroller = useRef<HTMLDivElement>(null);
   const noticeSlot = useRef<HTMLDivElement>(null);
 
@@ -200,7 +221,9 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                   const StatusIcon = !editable ? Lock : future ? Pencil : MoveVertical;
                   const status = !connected ? 'Editing paused until reconnected' : saving ? 'Saving booking…'
                     : !editable ? 'Completed — Read-only' : future ? 'Upcoming — Move or resize' : 'Active — Change resource only';
-                  const label = `${flight.inbound} / ${flight.outbound} on ${shown.resourceId} · ${range(shown)} UTC · ${status}`;
+                  const visit = visitFor(shown, flight);
+                  const label = `${visit.inbound} · ${visit.outbound} · ` +
+                    `Booking ${flight.inbound} / ${flight.outbound} on ${shown.resourceId} · ${range(shown)} · ${status}`;
                   const start = Math.max(day.start, shown.start);
                   const end = Math.min(day.end, shown.end);
                   return (
@@ -245,9 +268,16 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                       onPointerCancel={() => setDrag(undefined)}
                       onLostPointerCapture={event => { if (event.pointerId === drag?.pointer) setDrag(undefined); }}>
                       <span className="booking-status" aria-hidden="true"><StatusIcon /></span>
-                      <b>{kind === 'tug' ? flight.outbound : flight.inbound}</b>
-                      <span className="booking-route">{flight.origin} · {flight.destination}</span>
-                      <small>{clock(shown.start)} – {clock(shown.end)}</small>
+                      <span className="booking-flights">
+                        <span>
+                          <small>ARR</small> <b>{flight.inbound}</b> <span>{flight.origin}</span>
+                          <span className="leg-time">{compactTime(visit.arrival)}</span>
+                        </span>
+                        <span>
+                          <small>DEP</small> <b>{flight.outbound}</b> <span>{flight.destination}</span>
+                          <span className="leg-time">{compactTime(visit.departure)}</span>
+                        </span>
+                      </span>
                     </button>
                   );
                 })}
@@ -260,10 +290,15 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
         <strong>{row.inbound} / {row.outbound}</strong>
         <span>This operation is outside the displayed UTC day. Select a booking.</span>
       </div> : <div className="row gantt-foot">
-        <strong>{row.inbound} / {row.outbound}</strong>
-        <span>{range(displayed)} UTC</span>
-        <span className={preview ? 'preview' : active.start <= now && active.end > now ? 'good' : ''}>
-          {preview ? 'Preview' : active.end <= now ? 'Completed' : active.start <= now ? 'Active' : 'Upcoming'}
+        <div className="visit-info">
+          <div>{selectedVisit.inbound}</div>
+          <div>{selectedVisit.outbound}</div>
+        </div>
+        <span className="booking-range">Booking <strong>{range(displayed)}</strong></span>
+        <span>
+          Status <strong className={preview ? 'preview' : active.start <= now && active.end > now ? 'good' : ''}>
+            {preview ? 'Preview' : saving ? 'Saving…' : active.end <= now ? 'Completed' : active.start <= now ? 'Active' : 'Upcoming'}
+          </strong>
         </span>
         <label>Assigned to
           <select value={displayed.resourceId} disabled={saving || !!drag || !connected || active.end <= now}
