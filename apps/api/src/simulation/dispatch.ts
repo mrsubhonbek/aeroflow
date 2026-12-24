@@ -1,5 +1,5 @@
 import type {
-  Airport, BookingChange, Conflict, Dispatch, Plan, SimulationFrame,
+  Airport, BookingChange, Conflict, Dispatch, Plan, Schedule, SimulationFrame,
 } from '@aeroflow/shared';
 import { scheduleFor, staleVersion } from './allocations';
 import { bookingDay, bookingFor, proposeBookingEdit, requestedBooking } from './bookings';
@@ -14,11 +14,15 @@ export function dailyScheduleFor(airport: Airport, frame: SimulationFrame, plan:
       assignment: visitAssignment(airport, plan, timing),
     };
   }
-  return {
-    ...schedule,
-    modelTime: frame.modelTime,
-    day: bookingDay(airport, plan, frame.modelTime),
-  };
+  const day = bookingDay(airport, plan, frame.modelTime);
+  const visitTimes: NonNullable<Schedule['visitTimes']> = {};
+  for (const booking of day.bookings) {
+    const key = `${booking.flightId}:${booking.originalArrival}`;
+    if (visitTimes[key]) continue;
+    const { landing, takeoff } = rotationTiming(plan, booking).phases;
+    visitTimes[key] = { arrival: landing, departure: takeoff };
+  }
+  return { ...schedule, modelTime: frame.modelTime, day, visitTimes };
 }
 
 type DailySchedule = ReturnType<typeof dailyScheduleFor>;

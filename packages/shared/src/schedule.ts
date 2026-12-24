@@ -74,6 +74,8 @@ export interface Schedule {
   // Absent from legacy cycle-only schedules.
   modelTime?: string;
   day?: BookingDay;
+  // Landing and takeoff in UTC epoch milliseconds, keyed by flightId:originalArrival.
+  visitTimes?: Record<string, { arrival: number; departure: number }>;
   // UTC epoch milliseconds of the first grid line for each type of resource.
   windows: Record<Lane, number>;
   cycleSeconds: number;

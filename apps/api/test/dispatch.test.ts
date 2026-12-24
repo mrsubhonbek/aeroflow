@@ -25,6 +25,52 @@ function change(booking: Booking, edit: BookingEdit, source: Plan = plan) {
   })!;
 }
 
+test('daily visit times cover exactly the visible rotations, shared by all three booking kinds', () => {
+  const keys = schedule.day.bookings.map(b => `${b.flightId}:${b.originalArrival}`);
+  expect(new Set(Object.keys(schedule.visitTimes))).toEqual(new Set(keys));
+  for (const b of [stand, rotation.fuel, rotation.tug]) {
+    expect(schedule.visitTimes[`${b.flightId}:${b.originalArrival}`]).toEqual({
+      arrival: utc('09:18:10'), departure: utc('10:06:10'),
+    });
+  }
+  const fuel = change(rotation.fuel, { type: 'move', steps: 1 }).updated!;
+  const tug = change(rotation.tug, { type: 'move', steps: -1 }, fuel).updated!;
+  expect(dailyScheduleFor(demo, frame, tug).visitTimes).toEqual(schedule.visitTimes);
+});
+
+test('stand edits change only the landing and takeoff of the original visit, not adjacent repetitions', () => {
+  const key = `${stand.flightId}:${stand.originalArrival}`;
+  const moved = change(stand, { type: 'move', steps: 1 }).updated!;
+  const left = change(stand, { type: 'resize', edge: 'start', steps: -1 }, moved).updated!;
+  const right = change(stand, { type: 'resize', edge: 'end', steps: 1 }, left).updated!;
+  for (const [source, arrival, departure] of [
+    [moved, '09:23:10', '10:11:10'], [left, '09:18:10', '10:11:10'], [right, '09:18:10', '10:16:10'],
+  ] as const) {
+    const daily = dailyScheduleFor(demo, frame, source);
+    expect(daily.visitTimes).toEqual({
+      ...schedule.visitTimes, [key]: { arrival: utc(arrival), departure: utc(departure) },
+    });
+    expect(daily.rows).toEqual(schedule.rows);
+  }
+});
+
+test('midnight and stale validation keep the current visit times unclipped on both days', () => {
+  const late = find('stand', '23:16:10');
+  const tug = rotationTiming(plan, late).tug;
+  const moved = change(late, { type: 'move', steps: 3 }).updated!;
+  const today = dailyScheduleFor(demo, frame, moved);
+  const tomorrow = dailyScheduleFor(demo, { ...frame, modelTime: '2026-01-02T00:00:00Z' }, moved);
+  const key = `${late.flightId}:${late.originalArrival}`;
+  expect(today.day.bookings.some(b => b.id === tug.id)).toBe(false);
+  expect(tomorrow.day.bookings.find(b => b.id === tug.id)?.start).toBe(Date.parse('2026-01-02T00:00:10Z'));
+  const stale = decideChange(demo, moved, { ...today, day: schedule.day }, {
+    bookingId: tug.id, version: plan.version, edit: { type: 'move', steps: -1 },
+  });
+  expect(stale?.conflict).toMatchObject({ code: 'stale', proposedStart: utc('23:40:10') });
+  expect(today.visitTimes[key]).toEqual({ arrival: utc('23:23:10'), departure: Date.parse('2026-01-02T00:11:10Z') });
+  expect(tomorrow.visitTimes[key]).toEqual(today.visitTimes[key]);
+});
+
 test('only strictly typed point edits for the locked day are accepted', () => {
   const legacy = { flightId: 'F01', kind: 'stand', target: 'A05', version: 0 };
   const point = { bookingId: stand.id, version: 0, edit: { type: 'move', steps: 1 } };
