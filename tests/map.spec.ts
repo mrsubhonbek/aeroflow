@@ -627,12 +627,16 @@ test('timeline moves and resizes one visit from exact edges after scrolling, or 
     const rect = (await bar.boundingBox())!;
     const tick = (await pane.locator('.time-scale span').first().boundingBox())!.width;
     const height = (await pane.locator('[data-lane]').first().boundingBox())!.height;
-    const x = rect.x + (zone === 'start' ? 3 : zone === 'end' ? rect.width - 3 : rect.width / 2);
-    const y = rect.y + rect.height / 2;
+    await expect(bar.locator('svg')).toHaveCount(1);
+    const icon = (await bar.locator('.booking-status .lucide-pencil').boundingBox())!;
+    const byIcon = zone === 'move' && b.kind === 'tug';
+    const x = byIcon ? icon.x + icon.width / 2
+      : rect.x + (zone === 'start' ? 3 : zone === 'end' ? rect.width - 3 : rect.width / 2);
+    const y = byIcon ? icon.y + icon.height / 2 : rect.y + rect.height / 2;
     const count = patches.length;
     await page.mouse.move(x, y);
     await expect(bar).toHaveCSS('cursor', zone === 'move' ? 'grab' : 'ew-resize');
-    await expect(bar.locator('svg')).toHaveCount(0);
+    await expect(bar.locator('[class*="handle"], [data-handle]')).toHaveCount(0);
     await page.mouse.down();
     if (result === 'scroll') await pane.evaluate((el, delta) => { el.scrollLeft += delta; }, dx * tick);
     else await page.mouse.move(x + dx * tick, y + rows * height, { steps: 4 });
@@ -779,8 +783,9 @@ test.describe('touch timeline', () => {
     const session = await page.context().newCDPSession(page);
     for (const action of ['cancel', 'left', 'right']) {
       const box = (await bar.boundingBox())!;
-      const x = box.x + (action === 'cancel' ? 4 : box.width / 2);
-      const y = box.y + box.height / 2;
+      const icon = (await bar.locator('.booking-status .lucide-pencil').boundingBox())!;
+      const x = action === 'cancel' ? box.x + 4 : icon.x + icon.width / 2;
+      const y = icon.y + icon.height / 2;
       const steps = action === 'right' ? 1 : -1;
       await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
       await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 60 * steps, y }] });

@@ -5,8 +5,10 @@ test('a clock update cancels a held diagonal drag instead of silently reassignin
   const writes: string[] = [];
   page.on('request', r => { if (r.method() === 'PATCH') writes.push(r.url()); });
   let send!: (schedule: Schedule) => void;
+  let disconnect!: () => Promise<void>;
   await page.routeWebSocket('**/ws/schedule', socket => {
     send = schedule => socket.send(JSON.stringify(schedule));
+    disconnect = () => socket.close();
   });
   const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#timeline');
@@ -17,6 +19,9 @@ test('a clock update cancels a held diagonal drag instead of silently reassignin
   const bar = page.locator(`[data-booking="${stand.id}"]`);
   await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
   await bar.click();
+  const icon = bar.locator('.booking-status svg');
+  await expect(icon).toHaveClass(/lucide-pencil/);
+  await expect(bar).toHaveAccessibleName(/Upcoming — Move or resize$/);
   const box = (await bar.boundingBox())!;
   const dy = (await page.locator('[data-lane]').first().boundingBox())!.height;
   const x = box.x + box.width / 2;
@@ -29,6 +34,8 @@ test('a clock update cancels a held diagonal drag instead of silently reassignin
   await expect(bar).not.toHaveClass(/dragging/);
   await page.mouse.up();
   await expect(page.locator('.gantt-foot')).toContainText('Active');
+  await expect(icon).toHaveClass(/lucide-move-vertical/);
+  await expect(bar).toHaveAccessibleName(/Active — Change resource only$/);
   await expect(page.getByLabel('Assigned to')).toHaveValue(stand.resourceId);
   const cell = (await page.locator('.time-scale span').first().boundingBox())!.width;
   await page.mouse.move(x, y);
@@ -40,6 +47,8 @@ test('a clock update cancels a held diagonal drag instead of silently reassignin
   send({ ...schedule, modelTime: new Date(stand.end).toISOString() });
   await expect(page.getByLabel('Assigned to')).toBeDisabled();
   await expect(page.locator('.gantt-foot')).toContainText('Completed');
+  await expect(icon).toHaveClass(/lucide-lock/);
+  await expect(bar).toHaveAccessibleName(/Completed — Read-only$/);
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + cell, y + dy);
@@ -47,7 +56,42 @@ test('a clock update cancels a held diagonal drag instead of silently reassignin
   await page.mouse.up();
   send(schedule);
   await expect(bar).toHaveAttribute('data-editable', 'false');
+  const next = day.bookings.find(b => b.kind === 'stand' && b.start > stand.end)!;
+  const upcoming = page.locator(`[data-booking="${next.id}"]`);
+  await expect(upcoming).toHaveAttribute('data-editable', 'true');
+  await disconnect();
+  await expect(page.locator('[data-booking][data-editable=true]')).toHaveCount(0);
+  await expect(page.locator('.booking-status .lucide-lock')).toHaveCount(day.bookings.filter(b => b.kind === 'stand').length);
+  await expect(upcoming).toHaveAccessibleName(/Editing paused until reconnected$/);
+  await expect(upcoming).toHaveAttribute('data-editable', 'true');
+  await expect(upcoming.locator('.booking-status svg')).toHaveClass(/lucide-pencil/);
+  await expect(upcoming).toHaveAccessibleName(/Upcoming — Move or resize$/);
   expect(writes).toEqual([]);
+});
+
+test('timeline locks the cards while a booking is being saved', async ({ page }) => {
+  await page.goto('/#timeline');
+  const bar = page.locator('[data-booking][aria-label$="Upcoming — Move or resize"]').first();
+  await bar.click();
+  const selected = page.locator('[data-booking][aria-pressed=true]');
+  const resource = page.getByLabel('Assigned to');
+  const current = await resource.inputValue();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/schedule', async route => {
+    await pending;
+    await route.abort();
+  });
+  try {
+    await resource.selectOption(current === 'A01' ? 'A02' : 'A01');
+    await expect(selected).toHaveAccessibleName(/Saving booking…$/);
+    await expect(selected.locator('.booking-status svg')).toHaveClass(/lucide-lock/);
+    await expect(page.locator('.booking-status svg:not(.lucide-lock)')).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(selected.locator('.booking-status svg')).toHaveClass(/lucide-pencil/);
+  await expect(selected).toHaveAccessibleName(/Upcoming — Move or resize$/);
 });
 
 test('scrolls from the actual first arrival to the last forecast with a bounded DOM', async ({ page }) => {
@@ -142,10 +186,13 @@ test('worker filters and sorts the full data, latest input wins and operational 
 });
 
 test('daily timeline covers 288 UTC cells, clips midnight and selects exact cards after scrolling', async ({ page }) => {
+  // Compare both viewports to the same GET clock, even across a phase boundary.
+  await page.routeWebSocket('**/ws/schedule', () => {});
   const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#timeline');
   const schedule: Schedule = await (await response).json();
   const day = schedule.day!;
+  const now = Date.parse(schedule.modelTime!);
   const pane = page.getByRole('region', { name: 'Daily bookings' });
   const ticks = pane.locator('.time-scale span');
   await expect(ticks).toHaveCount(288);
@@ -202,14 +249,22 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
     }
     const bars = pane.locator('[data-booking]');
     await expect(bars).toHaveCount(bookings.length);
-    await expect(bars.locator('svg')).toHaveCount(0);
+    await expect(bars.locator('svg')).toHaveCount(bookings.length);
+    await expect(bars.locator('[class*="handle"], [data-handle]')).toHaveCount(0);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const { tick, geometry } = await pane.evaluate(el => {
         const tick = el.querySelector('.time-scale span')!.getBoundingClientRect();
         const geometry = Array.from(el.querySelectorAll('[data-booking]'), node => {
           const rect = node.getBoundingClientRect();
-          return { id: node.getAttribute('data-booking'), x: rect.x - tick.x, width: rect.width };
+          const icon = node.querySelector('.booking-status svg')!;
+          const mark = icon.getBoundingClientRect();
+          return {
+            id: node.getAttribute('data-booking'), x: rect.x - tick.x, width: rect.width,
+            icon: icon.getAttribute('class'), pointer: getComputedStyle(icon).pointerEvents,
+            markX: mark.x - rect.x, markWidth: mark.width,
+            title: node.getAttribute('title'), label: node.getAttribute('aria-label'),
+          };
         });
         return { tick: tick.width, geometry };
       });
@@ -221,6 +276,18 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
         const right = Math.min(day.end, b.end) - day.start;
         expect(Math.abs(g.x - tick * left / 300000)).toBeLessThan(0.1);
         expect(Math.abs(g.width - tick * (right - left) / 300000)).toBeLessThan(0.1);
+        const [icon, status] = b.end <= now ? ['lock', 'Completed — Read-only']
+          : b.start <= now ? ['move-vertical', 'Active — Change resource only'] : ['pencil', 'Upcoming — Move or resize'];
+        expect(g.icon).toContain(`lucide-${icon}`);
+        expect(g.title).toBe(g.label);
+        expect(g.label).toContain(`on ${b.resourceId} ·`);
+        expect(g.label).toContain(`UTC · ${status}`);
+        expect(g.pointer).toBe('none');
+        expect(g.markWidth).toBeGreaterThan(0);
+        const edge = b.start > now ? Math.min(12, g.width / 4) : 0;
+        expect(g.markX).toBeGreaterThanOrEqual(edge - 0.1);
+        expect(g.markX + g.markWidth).toBeLessThanOrEqual(g.width - edge + 0.1);
+        if (g.width < 50) expect(g.markX + g.markWidth / 2).toBeCloseTo(g.width / 2, 0);
       }
     }
   }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { Fuel, SquareParking, Truck } from 'lucide-react';
+import { Fuel, Lock, MoveVertical, Pencil, SquareParking, Truck } from 'lucide-react';
 import type { Booking, BookingEdit, Lane, Schedule } from '@aeroflow/shared';
 import { previewEdit, zoneAt, type Zone } from './gesture';
 
@@ -192,9 +192,12 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                   const flight = schedule.rows[index];
                   const dragging = preview?.booking.id === b.id;
                   const shown = dragging ? preview.booking : b;
-                  const label = `${flight.inbound} / ${flight.outbound} on ${shown.resourceId} · ${range(shown)} UTC`;
                   const editable = connected && !saving && b.end > now;
                   const future = editable && b.start > now;
+                  const StatusIcon = !editable ? Lock : future ? Pencil : MoveVertical;
+                  const status = !connected ? 'Editing paused until reconnected' : saving ? 'Saving booking…'
+                    : !editable ? 'Completed — Read-only' : future ? 'Upcoming — Move or resize' : 'Active — Change resource only';
+                  const label = `${flight.inbound} / ${flight.outbound} on ${shown.resourceId} · ${range(shown)} UTC · ${status}`;
                   const start = Math.max(day.start, shown.start);
                   const end = Math.min(day.end, shown.end);
                   return (
@@ -235,8 +238,9 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                       }}
                       onPointerCancel={() => setDrag(undefined)}
                       onLostPointerCapture={event => { if (event.pointerId === drag?.pointer) setDrag(undefined); }}>
+                      <span className="booking-status" aria-hidden="true"><StatusIcon /></span>
                       <b>{kind === 'tug' ? flight.outbound : flight.inbound}</b>
-                      <span>{flight.origin} · {flight.destination}</span>
+                      <span className="booking-route">{flight.origin} · {flight.destination}</span>
                       <small>{clock(shown.start)} – {clock(shown.end)}</small>
                     </button>
                   );

@@ -225,14 +225,18 @@
 .reservation.hue-1 { --bar: #b8a6ff; }
 .reservation.hue-2 { --bar: #65e1b4; }
 .reservation.hue-3 { --bar: #ffc184; }
-.reservation span, .reservation small { font-size: 11px; color: #d3dfed; }
+.booking-status { display: flex; justify-content: center; pointer-events: none; }
+.booking-status svg { width: min(14px, 50cqw); height: 14px; }
+.reservation[data-before=true] .booking-status svg { width: min(14px, 80cqw); }
+.booking-route, .reservation small { font-size: 11px; color: #d3dfed; }
 .reservation small { width: 100%; font-variant-numeric: tabular-nums; }
 .reservation b { font-size: 12px; font-weight: 660; }
 @container (width < 130px) {
+  .booking-status { width: 100%; }
   .reservation small { display: none; }
 }
 @container (width < 108px) {
-  .reservation span { display: none; }
+  .booking-route { display: none; }
 }
 @container (width < 50px) {
   .reservation b { font-size: 10px; }
