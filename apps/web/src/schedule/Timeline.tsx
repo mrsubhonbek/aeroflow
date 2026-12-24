@@ -14,7 +14,7 @@ interface Props {
   modelTime: string;
   selected: string;
   choose: (booking: Booking) => void;
-  submit: (booking: Booking, edit: BookingEdit, version: number) => void;
+  submit: (booking: Booking, edit: BookingEdit, version: number) => Promise<void>;
   saving: boolean;
   connected: boolean;
   notice: ReactNode;
@@ -61,11 +61,14 @@ const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 export function Timeline({ schedule: latest, modelTime, selected, choose: select, submit, saving, connected, blocker, notice }: Props) {
   const [drag, setDrag] = useState<Drag>();
+  const [pending, setPending] = useState<{ version: number; preview: NonNullable<Drag['preview']> }>();
   // A scroll or release can follow pointermove before React renders its preview.
   const cursor = useRef<{ x: number; y: number; preview?: Drag['preview'] }>({ x: 0, y: 0 });
   const [edge, setEdge] = useState<string>();
   const [outside, setOutside] = useState<Lane>();
   const preview = drag?.preview;
+  // Clock ticks keep the submitted preview; a newer server plan replaces it immediately.
+  const submitted = saving && pending?.version === latest.version ? pending.preview.booking : undefined;
   // Keep the captured card mounted and submit the version seen at pickup.
   const schedule = drag?.schedule ?? latest;
   const day = schedule.day!;
@@ -77,8 +80,8 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
     ?? day.bookings.find(b => b.kind === 'stand' && b.end > now)
     ?? day.bookings[0];
   const kind = outside ?? active.kind;
-  const cards = day.bookings.filter(b => b.kind === kind);
-  const displayed = preview?.booking ?? active;
+  const cards = day.bookings.filter(b => b.kind === kind).map(b => b.id === submitted?.id ? submitted : b);
+  const displayed = preview?.booking ?? submitted ?? active;
   const row = schedule.rows.find(r => r.flightId === displayed.flightId)!;
   const Icon = lanes.find(l => l.kind === kind)!.icon;
   const percent = (ms: number) => `${100 * ms / (day.end - day.start)}%`;
@@ -208,8 +211,9 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                       style={{
                         left: percent(start - day.start), width: percent(end - start),
                         transform: dragging ? `translateY(${preview.offsetY}px)` : undefined,
+                        zIndex: b === submitted ? 1 : undefined,
                       }}
-                      onClick={() => choose(b)}
+                      onClick={() => { if (!submitted) choose(b); }}
                       onPointerDown={event => {
                         if (!editable || drag || !event.isPrimary || event.button !== 0) return;
                         const track = event.currentTarget.parentElement!;
@@ -233,7 +237,9 @@ export function Timeline({ schedule: latest, modelTime, selected, choose: select
                         setDrag(undefined);
                         if (drop && atPoint(drag, event.clientX, event.clientY, now)) {
                           choose(drag.booking);
-                          submit(drag.booking, drop.edit, drag.schedule.version);
+                          const version = drag.schedule.version;
+                          setPending({ version, preview: drop });
+                          submit(drag.booking, drop.edit, version).finally(() => setPending(undefined));
                         }
                       }}
                       onPointerCancel={() => setDrag(undefined)}

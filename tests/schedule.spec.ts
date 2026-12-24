@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import type { Schedule } from '@aeroflow/shared';
+import { expect, test, type Route } from '@playwright/test';
+import type { Schedule, ScheduleSnapshot } from '@aeroflow/shared';
 
 test('a clock update cancels a held diagonal drag instead of silently reassigning an active booking', async ({ page }) => {
   const writes: string[] = [];
@@ -94,6 +94,114 @@ test('timeline locks the cards while a booking is being saved', async ({ page })
   await expect(selected).toHaveAccessibleName(/Upcoming — Move or resize$/);
 });
 
+for (const [gesture, steps, rows, first] of [
+  ['horizontal', 1, 0, 'HTTP'], ['vertical', 0, 4, 'WS'], ['diagonal', 1, 4, 'HTTP'],
+  ['resize', -1, 0, 'WS'], ['overlap', 1, 1, '409'], ['offline', 1, 0, 'abort'],
+] as const) {
+  test(`timeline holds every frame until confirmation: ${gesture}, ${first} first`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1040 });
+    let send!: (snapshot: Schedule) => void;
+    await page.routeWebSocket('**/ws/schedule', socket => {
+      send = snapshot => socket.send(JSON.stringify(snapshot));
+    });
+    const response = page.waitForResponse('**/api/schedule');
+    await page.goto('/#timeline');
+    const schedule: ScheduleSnapshot = await (await response).json();
+    const day = schedule.day!;
+    const stand = day.bookings.find(b => b.kind === 'stand' && b.resourceId === 'A02' &&
+      b.start > Date.parse(schedule.modelTime!) + 3600000)!;
+    const bar = page.locator(`[data-booking="${stand.id}"]`);
+    await bar.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' }));
+    const patches: Route[] = [];
+    await page.route('**/api/schedule', route => { patches.push(route); });
+    const box = (await bar.boundingBox())!;
+    const tick = (await page.locator('.time-scale span').first().boundingBox())!.width;
+    const height = (await page.locator('[data-lane]').first().boundingBox())!.height;
+    const resize = gesture === 'resize';
+    const x = box.x + (resize ? 3 : box.width / 2), y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + steps * tick, y + rows * height);
+    await expect(bar).toHaveClass(/dragging/);
+
+    // Sample from the very first paint after release. Notices can move the whole
+    // grid, and moving to another lane can replace the original DOM node.
+    const capture = await page.evaluateHandle(id => {
+      const read = () => {
+        const grid = document.querySelector('.gantt-scroll')!.getBoundingClientRect();
+        const rect = document.querySelector(`[data-booking="${id}"]`)!.getBoundingClientRect();
+        return {
+          x: rect.x - grid.x, y: rect.y - grid.y, width: rect.width,
+          time: document.querySelector('.gantt-foot span')!.textContent,
+          resource: document.querySelector<HTMLSelectElement>('.gantt-foot select')!.value,
+        };
+      };
+      const version = document.querySelector('.sync-state')!.textContent;
+      const frames: ReturnType<typeof read>[] = [];
+      function sample() {
+        if (document.querySelector('.sync-state')!.textContent !== version ||
+          document.querySelector('.gantt-head p')!.textContent !== 'Saving booking…') return;
+        frames.push(read());
+        requestAnimationFrame(sample);
+      }
+      document.addEventListener('pointerup', () => requestAnimationFrame(sample), { once: true });
+      return { preview: read(), frames, read };
+    }, stand.id);
+    await page.mouse.up();
+    await expect.poll(() => patches.length).toBe(1);
+    const resourceId = schedule.lanes.stand[schedule.lanes.stand.indexOf(stand.resourceId) + rows];
+    const edit = resize ? { type: 'resize', edge: 'start', steps }
+      : { type: 'move', steps, ...(rows ? { resourceId } : {}) };
+    expect(patches[0].request().postDataJSON()).toEqual({ bookingId: stand.id, version: schedule.version, edit });
+    await expect(bar).not.toHaveClass(/dragging/);
+    await expect(bar.locator('.booking-status .lucide-lock')).toBeVisible();
+    const ticked = { ...schedule, modelTime: new Date(Date.parse(schedule.modelTime!) + 10000).toISOString() };
+    send(ticked);
+    if (gesture === 'horizontal') {
+      await page.mouse.down();
+      await page.mouse.move(x + 2 * tick, y);
+      await page.mouse.up();
+    }
+    await expect.poll(() => capture.evaluate(c => c.frames.length)).toBeGreaterThan(5);
+    const preview = await capture.evaluate(c => c.preview);
+    expect(preview.resource).toBe(resourceId);
+
+    const patch = patches[0];
+    if (first === 'abort' || first === '409') {
+      if (first === 'abort') await patch.abort();
+      else {
+        const conflict = { code: 'overlap', message: 'Already reserved' };
+        const id = String(Number(schedule.rejection?.id ?? 0) + 1);
+        const move = { ...patch.request().postDataJSON(), flightId: stand.flightId, kind: stand.kind, target: resourceId };
+        await patch.fulfill({ status: 409, json: { conflict, schedule: { ...ticked, rejection: { id, conflict, move } } } });
+      }
+      await expect(page.getByRole('alert')).toContainText(first === 'abort' ? 'Could not confirm' : 'Already reserved');
+      await expect(page.getByLabel('Assigned to')).toHaveValue(stand.resourceId);
+      expect((await bar.boundingBox())!.x).toBeCloseTo(box.x, 1);
+    } else {
+      const saved = { ...stand, resourceId, start: stand.start + steps * day.stepMs,
+        end: resize ? stand.end : stand.end + steps * day.stepMs };
+      const plan = (version: number, resourceId: string) => ({ ...ticked, version, rejection: undefined,
+        day: { ...day, bookings: day.bookings.map(b => b.id === saved.id ? { ...saved, resourceId } : b) } });
+      const confirmed = plan(schedule.version + 1, resourceId);
+      if (first === 'WS') send(confirmed);
+      else await patch.fulfill({ json: { schedule: confirmed } });
+      await expect(page.getByText(`Live · v${confirmed.version}`)).toBeVisible();
+      expect(await capture.evaluate(c => c.read())).toEqual(preview);
+      if (first === 'WS') {
+        // A second dispatcher changes the same booking before our HTTP reply.
+        send(plan(confirmed.version + 1, 'A07'));
+        await expect(page.getByLabel('Assigned to')).toHaveValue('A07');
+        await patch.fulfill({ json: { schedule: confirmed } });
+      } else send(confirmed);
+    }
+    await expect(bar.locator('.booking-status .lucide-pencil')).toBeVisible();
+    if (first === 'WS') await expect(page.getByLabel('Assigned to')).toHaveValue('A07');
+    for (const frame of await capture.evaluate(c => c.frames)) expect(frame).toEqual(preview);
+    expect(patches).toHaveLength(1);
+  });
+}
+
 test('scrolls from the actual first arrival to the last forecast with a bounded DOM', async ({ page }) => {
   const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#schedule');
@@ -186,8 +294,11 @@ test('worker filters and sorts the full data, latest input wins and operational 
 });
 
 test('daily timeline covers 288 UTC cells, clips midnight and selects exact cards after scrolling', async ({ page }) => {
-  // Compare both viewports to the same GET clock, even across a phase boundary.
-  await page.routeWebSocket('**/ws/schedule', () => {});
+  // Keep the GET clock fixed without simulating a dead connection on a slow run.
+  let heartbeat!: () => void;
+  await page.routeWebSocket('**/ws/schedule', socket => {
+    heartbeat = () => socket.send(JSON.stringify(schedule));
+  });
   const response = page.waitForResponse('**/api/schedule');
   await page.goto('/#timeline');
   const schedule: Schedule = await (await response).json();
@@ -252,6 +363,7 @@ test('daily timeline covers 288 UTC cells, clips midnight and selects exact card
     await expect(bars.locator('svg')).toHaveCount(bookings.length);
     await expect(bars.locator('[class*="handle"], [data-handle]')).toHaveCount(0);
     for (const width of [1440, 390]) {
+      heartbeat();
       await page.setViewportSize({ width, height: 844 });
       const { tick, geometry } = await pane.evaluate(el => {
         const tick = el.querySelector('.time-scale span')!.getBoundingClientRect();
